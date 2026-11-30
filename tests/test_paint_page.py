@@ -312,12 +312,12 @@ def test_select_edit_transform_mask_adjust_in_the_window(page):
     page.undo()
     assert c.doc.layer.read(120, 150, 1, 1)[0, 0, 3] > 0.99
     page.add_mask()
-    page.gmask_cb.setChecked(True)
+    page.mask_cb.setChecked(True)
     page.set_tool("brush")
     page.set_colour((0, 0, 0))                               # black on the mask hides
     c.stroke_from([Sample(150 + k, 150, 1, k / 100) for k in range(60)])
     assert c.doc.layer.mask_values(170, 150, 1, 1)[0, 0] < 0.3
-    page.gmask_cb.setChecked(False)
+    page.mask_cb.setChecked(False)
     page.adj_cb.setCurrentIndex(page.adj_cb.findData("invert"))
     page.add_adjustment()
     assert c.doc.layer.is_adjust and c.doc.composite()[10, 10, 1] > 0.99   # red inverted to cyan
@@ -433,3 +433,261 @@ def test_drawing_aids_on_the_page(page, tmp_path):
     assert page.canvas.vision == "deutan"
     page.vision_cb.setCurrentIndex(0)
     assert before.shape == c._img.shape
+
+
+def test_pressure_bar_on_the_canvas(page):
+    """The bar sits on the canvas, follows the pen's pressure from the canvas and the test box, and can be hidden."""
+    m = page.pressure_meter
+    assert m.parent() is page.canvas and page.meter_cb.isChecked()
+    assert m.watch.state()[0] == "waiting"
+    page._sample({"kind": "mouse"})
+    assert m.watch.state()[0] == "mouse"
+    for i in range(1, 61):
+        page._sample({"kind": "tablet", "pressure": i / 60, "tilt_x": 0, "tilt_y": 0, "rotation": 0,
+                      "eraser": False, "t": i / 233, "device": "pen", "x": i, "y": 0})
+    kind, v, text = m.watch.state()
+    assert kind == "ok" and abs(v - 1.0) < 1e-6 and "100 %" in text
+    m.grab()                                                 # it draws without a fault in every state
+    page.tablet.seen({"kind": "mouse"})                      # the Tablet check's test box feeds it too
+    assert m.watch.state()[0] == "mouse"
+    page.meter_cb.setChecked(False)
+    assert m.isHidden() and page.settings.get("paint_pressure_bar") is False
+    page.meter_cb.setChecked(True)
+    assert not m.isHidden()
+    page.tablet.reset()
+    assert m.watch.state()[0] == "waiting"
+
+
+def test_brush_list_starts_with_the_starter_set(page):
+    from studio.engine.paint.pack import STARTER
+
+    def shown():
+        return [page.brushes[i].name for i in range(len(page.brushes)) if not page.brush_list.item(i).isHidden()]
+    assert not page.full_pack_cb.isChecked()
+    first = shown()
+    assert "Soft round" in first and "Pencil (4H)" not in first and len(first) <= len(STARTER) + 1
+    page.brush_find.setText("4H")                            # a search looks through the whole pack
+    assert "Pencil (4H)" in shown()
+    page.brush_find.setText("")
+    page.full_pack_cb.setChecked(True)                       # hidden, not deleted
+    assert "Pencil (4H)" in shown() and len(shown()) >= 100
+    assert page.settings.get("paint_full_pack") is True
+    page.full_pack_cb.setChecked(False)
+
+
+def test_pen_setup_changes_the_pen_curve_and_shows_it(page):
+    ps = page.open_pen_setup(show=False)
+    ps.toggle_measure()                                      # Measure my hand
+    for i in range(100):
+        ps.pen(0.10 + 0.02 * (i % 5))
+    for i in range(100):
+        ps.pen(0.70 + 0.02 * (i % 5))
+    ps.toggle_measure()                                      # Done
+    assert 0.09 <= ps.lo <= 0.13 and 0.74 <= ps.hi <= 0.79
+    c = page.canvas.pen_curve
+    assert c(0.05) == 0.0 and c(0.9) == 1.0                  # the canvas uses it
+    assert page.settings.get("paint_pen_cal")["hi"] == ps.hi and page.settings.get("paint_pen_curve")
+    mid = (ps.lo + ps.hi) / 2
+    before = c(mid)
+    ps.sens_s.setValue(100)                                  # softer: the same press gives more
+    assert page.canvas.pen_curve(mid) > before + 0.15
+    ps.pen(mid)
+    assert "Paint uses" in ps.out_lbl.text() and ps.out_bar.v > ps.raw_bar.v
+    ps.pad.grab()
+    ps.reset()                                               # back to how the pen came
+    assert abs(page.canvas.pen_curve(0.5) - 0.5) < 1e-6
+    ps.toggle_measure()
+    ps.toggle_measure()                                      # nothing drawn: says so and changes nothing
+    assert "Not enough" in ps.range_lbl.text() and abs(page.canvas.pen_curve(0.5) - 0.5) < 1e-6
+    ps.close()
+
+
+def test_the_bar_never_sets_the_window_width(page):
+    """The fault that dropped her window out of full screen: the bar's least width must not depend on its buttons
+    or on the zoom and title text, and what does not fit goes into the "more" menu."""
+    least = page.bar.minimumSizeHint().width()
+    assert least <= 200 and page.minimumSizeHint().width() < 900
+    page.view_lbl.setText("100 %, rotated 345°, mirrored")
+    page.canvas.doc.path = "/somewhere/a very long name for a painting that used to widen the bar.ora"
+    page.canvas.doc.dirty = True
+    page._title()
+    assert page.bar.minimumSizeHint().width() == least and page.title_lbl.width() == 190
+    assert "very long name" in page.title_lbl.toolTip()
+    page.canvas.doc.dirty = False
+    page.bar.resize(520, page.bar.sizeHint().height())
+    page.bar.arrange()
+    assert page.bar.hidden and not page.bar.more.isHidden() and page.hints_btn in page.bar.hidden
+    shown = [w for w, _ in page.bar.items if not w.isHidden()]
+    assert shown and all(w.geometry().right() <= page.bar.more.geometry().left() for w in shown)
+    page.bar._fill()                                         # the folded controls are all in the menu
+    assert len(page.bar._menu.actions()) == len(page.bar.hidden)
+    page.bar.resize(page.bar.sizeHint().width() + 20, page.bar.height())
+    page.bar.arrange()
+    assert not page.bar.hidden and page.bar.more.isHidden()
+
+
+def test_pen_samples_are_painted_once_a_frame_and_only_the_changed_part_is_redrawn(page):
+    from studio.engine.paint.tiles import Document
+    c = page.canvas
+    c.resize(800, 600)
+    c.fit()
+    samples = _line()
+    c.stroke_from(samples)                                   # the same stroke, every sample at once
+    want = c.doc.composite().copy()
+    c.set_document(Document(600, 400))
+    c.resize(800, 600)
+    c.fit()
+    c._down = True
+    c._begin(samples[0], False)
+    for s in samples[1:]:
+        c._enqueue(s)                                        # as pen events between two frames
+    assert c._frame.isActive() and len(c._queue) == len(samples) - 1 and c._lat_t0 is not None
+    c._flush()
+    assert not c._queue and c.queue_peak == len(samples) - 1
+    c.grab()                                                 # the frame is drawn: the delay is measured
+    assert len(c.latency) == 1 and 0 <= c.latency[-1] < 5000 and c._lat_t0 is None
+    c._down = False
+    c._end()
+    assert np.array_equal(c.doc.composite(), want)           # batching changes nothing in the painting
+    r = c._screen_rect(100, 100, 140, 120)                   # a small change redraws a small part of the screen
+    assert r.width() < c.width() / 2 and r.height() < c.height() / 2 and c.rect().contains(r)
+    shot = c.grab().toImage()                                # and the redrawn picture is right: red where painted
+    pt = c.transform().map(__import__("PySide6.QtCore").QtCore.QPointF(300, 200)).toPoint()
+    assert shot.pixelColor(pt).red() < 250 or shot.pixelColor(pt).blue() < 250
+    page._changed_panels()
+
+
+def test_tablet_check_does_not_work_during_a_stroke(page):
+    before = page.tablet.p_lbl.text()
+    for i in range(1, 30):
+        page._sample({"kind": "tablet", "pressure": i / 30, "tilt_x": 0, "tilt_y": 0, "rotation": 0,
+                      "eraser": False, "t": i / 233, "device": "pen", "x": i, "y": 0})
+    assert page.tablet.p_lbl.text() == before                # hidden tab: nothing redrawn per pen report
+    assert page.tablet.stats.tablet_events == 29             # but everything is counted
+    page.canvas.latency.extend([4.0, 6.0, 40.0])
+    page.tablet._show_live(force=True)
+    assert "0.967" in page.tablet.p_lbl.text() and "worst 40 ms" in page.tablet.lat_lbl.text()
+
+
+def test_pen_slider_jumps_to_the_press(page):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from studio.app.paint.widgets import PenSlider
+    s = page.s_opac
+    assert isinstance(s, PenSlider)
+    s.resize(222, 28)
+    assert s.value_at(0) == s.minimum() and s.value_at(222) == s.maximum()
+    QTest.mouseClick(s, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(111, 14))
+    assert abs(s.value() - 50) <= 2 and abs(page.brushes[page.brush_i].opacity - 0.5) <= 0.02
+    assert "Opacity" in page._slider_lbls["Opacity"][0].text() and "%" in page._slider_lbls["Opacity"][0].text()
+    assert "px" in page._slider_lbls["Size"][0].text()
+
+
+def test_new_painting_of_any_size(page):
+    doc = page.new(size=(1234, 777))
+    assert (doc.width, doc.height) == (1234, 777) and page.canvas.doc is doc and doc.background is not None
+    box = page._new_box(show=False)
+    assert (box.w.value(), box.h.value()) == (1234, 777)     # it remembers the last size
+    box.w.setValue(3001)
+    box.h.setValue(999)
+    box.paper.setCurrentIndex(1)
+    assert box.values() == ((3001, 999), "srgb", None)
+    box.preset.activated.emit(2)                             # a ready size fills the numbers in
+    assert (box.w.value(), box.h.value()) == (2480, 3508)
+    doc = page.new(size=(50, 99999), paper=None)
+    assert doc.width == 50 and doc.height == page.MAX_SIDE and doc.background is None
+
+
+def test_hints_are_off_until_asked_for_and_the_panel_can_be_resized(page):
+    assert page.brush_note.isHidden() and page.mode_note.isHidden() and not page.hints_btn.isChecked()
+    assert not page.tip_lbl.isHidden() and not page.sel_note.isHidden()      # what is, not what to do: shown
+    assert "best for" in page.mode_cb.toolTip().lower()                      # the words are still there
+    page.set_hints(True)
+    assert not page.brush_note.isHidden() and page.settings.get("paint_hints") is True
+    page.set_hints(False)
+    assert page.side.minimumWidth() == 270 and page.side.maximumWidth() > 2000   # no fixed width any more
+    assert page.picker_stack.minimumHeight() == page.picker_stack.maximumHeight() == 250
+
+
+def test_sidebar_folds_for_paint_and_tab_hides_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("STUDIO_SETTINGS_DIR", str(tmp_path / "settings"))
+    monkeypatch.setenv("STUDIO_PAINT_DIR", str(tmp_path / "paint"))
+    from PySide6.QtWidgets import QApplication
+    from studio.app import main as M
+    monkeypatch.setattr(M.Settings, "set", lambda self, k, v: self.d.__setitem__(k, v))
+    app = QApplication.instance() or QApplication([])
+    w = M.MainWindow()
+    try:
+        assert w.side_frame.width() == w.SIDE_OPEN or w.side_frame.maximumWidth() == w.SIDE_OPEN
+        w.nav.setCurrentRow(M.ROW["Paint"])
+        assert w.sidebar_folded and w.side_frame.maximumWidth() == w.SIDE_FOLDED
+        assert w.nav.item(0).text() == M.NAV[0][0] and w.nav.item(0).toolTip() == "Library"
+        w.paint.toggle_canvas_only()                         # Tab: the sidebar goes too
+        assert w.side_frame.isHidden() and w.paint.side.isHidden() and w.paint.bar.isHidden()
+        w.paint.toggle_canvas_only()
+        assert not w.side_frame.isHidden() and not w.paint.side.isHidden()
+        w.nav.setCurrentRow(0)                               # leaving Paint: as it was
+        assert not w.sidebar_folded and "Library" in w.nav.item(0).text()
+        w.set_sidebar_folded(True)                           # folding by hand is remembered
+        assert w.settings.get("sidebar_folded") is True and w.fold_b.text() == "»"
+        w.set_sidebar_folded(False)
+    finally:
+        w.close()
+        app.processEvents()
+
+
+def test_two_sided_layout_and_one_sided(page):
+    def tabs(t):
+        return [t.tabText(i) for i in range(t.count())]
+    assert page.layout_kind == "painter" and tabs(page.left) == ["Colour", "Brush"]
+    assert "Layers" in tabs(page.side) and "Brush" not in tabs(page.side) and not page.left.isHidden()
+    page.set_tool("fill")                                    # the Fill panel comes forward wherever it is
+    assert page.side.tabText(page.side.currentIndex()) == "Fill"
+    page.set_tool("brush")
+    page.set_layout("one")
+    assert tabs(page.side)[:3] == ["Brush", "Colour", "Layers"] and page.left.count() == 0 and page.left.isHidden()
+    assert page.settings.get("paint_layout") == "one" and page.show_tab("Colour")
+    page.set_layout("painter")
+    assert tabs(page.left) == ["Colour", "Brush"] and not page.left.isHidden()
+    page.toggle_canvas_only()
+    assert page.left.isHidden() and page.side.isHidden()
+    page.toggle_canvas_only()
+    assert not page.left.isHidden() and not page.side.isHidden()
+
+
+def test_size_of_an_open_painting_and_undo_in_the_window(page):
+    c = page.canvas
+    c.stroke_from(_line())
+    assert page.set_canvas_size(900, 500, (0, 0))
+    assert (c.doc.width, c.doc.height) == (900, 500) and c._img.shape[:2] == (500, 900)
+    assert c.doc.layer.read(300, 200, 1, 1)[0, 0, 3] > 0.5   # anchored top left: the paint has not moved
+    box = page.size_box(show=False)
+    box.kind.setCurrentIndex(1)                              # image size, shape kept
+    box.w.setValue(450)
+    assert box.h.value() == 250
+    assert box.apply() and (c.doc.width, c.doc.height) == (450, 250) and c._img.shape[:2] == (250, 450)
+    assert c.doc.layer.read(150, 100, 1, 1)[0, 0, 3] > 0.3
+    page.undo()
+    page.undo()
+    assert (c.doc.width, c.doc.height) == (600, 400) and c._img.shape[:2] == (400, 600)
+    assert not page.set_canvas_size(4, 4) and (c.doc.width, c.doc.height) == (600, 400)   # refused, said, unchanged
+    c.doc.dirty = False
+
+
+def test_brush_pictures_and_shift_drag_size(page):
+    names = [b.name for b in page.brushes]
+    icon = page.brush_thumb(names.index("Soft round"))
+    assert icon is not None and not icon.isNull() and page._thumb_file(page.brushes[names.index("Soft round")]).is_file()
+    assert page.brush_thumb(names.index("Clone")) is None    # nothing to show without a place to copy from
+    page._want_thumbs()
+    assert page._thumb_todo and all(not page.brush_list.item(i).isHidden() for i in page._thumb_todo)
+    n = len(page._thumb_todo)
+    page._next_thumb()
+    assert len(page._thumb_todo) == n - 1
+    page._thumb_timer.stop()
+    page.canvas.size_dragged.emit(77.4)                      # Shift + drag on the canvas sets the size
+    assert page.s_size.value() == 77 and page.brushes[page.brush_i].size == 77
+    page.canvas._view_moved()
+    assert page.canvas._moving and page.canvas._settle.isActive()
+    page.canvas._settled()
+    assert not page.canvas._moving

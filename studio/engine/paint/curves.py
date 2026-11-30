@@ -65,3 +65,34 @@ class Curve:
     @classmethod
     def preset(cls, name: str) -> "Curve":
         return cls(PRESETS[name])
+
+
+def pressure_range(pressures) -> tuple[float, float] | None:
+    """A hand's own range from the pressures of a few light and a few hard strokes: (lightest, hardest), as the
+    5th and 98th percentile of the pressed samples, so one stray spike or the first touch of the nib does not set
+    it. None when there is too little to go on (under 60 pressed samples, or light and hard closer than 0.15)."""
+    ps = np.asarray([p for p in pressures if p > 0], np.float64)
+    if ps.size < 60:
+        return None
+    lo, hi = float(np.percentile(ps, 5)), float(np.percentile(ps, 98))
+    if hi - lo < 0.15:
+        return None
+    return (0.0 if lo < 0.03 else round(lo, 3)), round(min(1.0, hi), 3)
+
+
+def calibrated(light: float = 0.0, hard: float = 1.0, sensitivity: float = 0.0) -> "Curve":
+    """The pen curve from a pen setup: pressure at or under ``light`` gives nothing, ``hard`` or more gives
+    everything, and ``sensitivity`` (-1 firmer .. 0 straight .. +1 softer) bends what lies between: softer means a
+    light press already gives a lot. With (0, 1, 0) it is the Linear preset."""
+    lo = min(max(float(light), 0.0), 0.8)
+    hi = min(max(float(hard), lo + 0.1), 1.0)
+    s = min(max(float(sensitivity), -1.0), 1.0)
+    gamma = 2.0 ** (-1.5 * s)
+    if lo == 0.0 and hi == 1.0 and s == 0.0:
+        return Curve.preset("Linear")
+    pts = [(lo + t * (hi - lo), t ** gamma) for t in (0.0, 0.1, 0.25, 0.45, 0.7, 1.0)]
+    if lo > 0:
+        pts.insert(0, (0.0, 0.0))
+    if hi < 1:
+        pts.append((1.0, 1.0))
+    return Curve(pts)

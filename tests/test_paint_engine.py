@@ -1376,3 +1376,138 @@ def test_palette_from_image(tmp_path):
     sw = swatches.from_image(str(p), count=2)
     assert len(sw.colours) == 2
     assert sw.colours[0][2] > 0.6 and sw.colours[1][0] > 0.6 or sw.colours[1][2] > 0.6 and sw.colours[0][0] > 0.6
+
+
+def test_pressure_watch_says_whether_pressure_makes_the_trip():
+    """The pressure bar's four answers: nothing yet, a mouse, a pen whose pressure is stuck, a pen that works."""
+    from studio.engine.paint.tablet import PressureWatch
+    w = PressureWatch()
+    assert w.state()[0] == "waiting"
+    w.mouse()
+    assert w.state()[0] == "mouse" and w.state()[1] == 0.0
+    w.tablet(0.0)                                            # the pen hovers: seen, nothing pressed yet
+    assert w.state()[0] == "ok" and "press" in w.state()[2]
+    for i in range(1, 101):                                  # a ramp from light to hard
+        w.tablet(i / 100)
+    kind, v, text = w.state()
+    assert kind == "ok" and abs(v - 1.0) < 1e-6 and "100 %" in text
+    w.tablet(0.3)
+    assert abs(w.peak - 1.0) < 1e-6                          # the hardest press of the stroke is kept
+    w.tablet(0.0)
+    w.tablet(0.2)                                            # a new stroke has its own peak
+    assert abs(w.peak - 0.2) < 1e-6
+    flat = PressureWatch()                                   # a pen that always reports full pressure
+    for _ in range(PressureWatch.NEED - 1):
+        flat.tablet(1.0)
+    assert flat.state()[0] == "ok"                           # too early to say
+    flat.tablet(1.0)
+    assert flat.state()[0] == "flat" and "not arriving" in flat.state()[2]
+    flat.mouse()
+    assert flat.state()[0] == "mouse"
+
+
+def test_pen_setup_curve_from_a_measured_hand():
+    """Pen setup: the hand's own range from light and hard strokes, and the curve it makes (known answers)."""
+    from studio.engine.paint.curves import Curve, calibrated, pressure_range
+    assert calibrated().to_list() == Curve.preset("Linear").to_list()       # nothing set: straight through
+    light = [0.10 + 0.02 * (i % 5) for i in range(100)]                     # light strokes around 0.10-0.18
+    hard = [0.70 + 0.02 * (i % 5) for i in range(100)]                      # hard ones around 0.70-0.78
+    lo, hi = pressure_range(light + hard + [0.0] * 50)                      # hovering samples do not count
+    assert 0.09 <= lo <= 0.13 and 0.74 <= hi <= 0.79
+    assert pressure_range([0.5] * 30) is None                               # too few
+    assert pressure_range([0.5 + 0.001 * (i % 3) for i in range(200)]) is None   # light and hard too close
+    c = calibrated(lo, hi, 0.0)
+    assert c(lo) == 0.0 and c(hi) == 1.0 and c(1.0) == 1.0 and c(lo / 2) == 0.0
+    mid = (lo + hi) / 2
+    assert abs(c(mid) - 0.5) < 0.03                                         # straight between the two
+    soft, firm = calibrated(lo, hi, 1.0), calibrated(lo, hi, -1.0)
+    assert soft(mid) > c(mid) + 0.15 and firm(mid) < c(mid) - 0.15          # softer gives more, firmer less
+    xs = [i / 100 for i in range(101)]
+    for cv in (c, soft, firm):
+        ys = [cv(x) for x in xs]
+        assert all(b >= a - 1e-9 for a, b in zip(ys, ys[1:]))               # never falls as pressure rises
+
+
+def test_starter_set_is_short_and_nothing_is_deleted():
+    from studio.engine.paint.pack import STARTER, is_extra, pack
+    names = [b.name for b in pack()]
+    assert all(n in names for n in STARTER) and len(set(STARTER)) == len(STARTER) <= 26
+    assert len(names) >= 100                                                # the full pack is still there
+    assert not is_extra("Soft round") and is_extra("Pencil (4H)") and not is_extra("My imported brush")
+    kinds = {b.tags for b in pack() if b.name in STARTER}
+    assert len(kinds) >= 10                                                 # one or two of each kind
+
+
+def test_thin_lines_are_one_shape_true_to_size_and_undo_exactly():
+    """Small plain round brushes draw each piece of the curve as one shape (brush.Stroke._thin_curve): the line is
+    as wide as the brush says, close to what the dab path lays, and undo is still bit-exact."""
+    from studio.engine.paint.brush import BrushSettings, Stroke, paint_stroke
+    from studio.engine.paint.undo import UndoStack
+    b = BrushSettings("liner", size=6, hardness=1.0, opacity=1.0, flow=1.0, spacing=0.05,
+                      dynamics={"size": {}, "opacity": {}, "flow": {}})
+    line = [Sample(20 + i * 3.0, 50.37, 1.0, i / 233) for i in range(60)]
+    doc = Document(240, 100)
+    u = UndoStack(doc)
+    st = paint_stroke(doc.layer, b, line, colour=(0, 0, 0), undo=u)
+    assert st._thin is True
+    a = doc.layer.read(0, 0, 240, 100)[..., 3]
+    width = float(a[:, 100].sum())                           # a 6 px line: its alpha down a column adds up to 6
+    assert abs(width - 6.0) < 0.35, width
+    assert a.max() <= 1.0 + 1e-6 and a[50, 100] > 0.99 and a[40, 100] == 0
+    old = Stroke._thin_ok                                    # the same stroke by dabs: the two agree closely
+    Stroke._thin_ok = lambda self: False
+    try:
+        d2 = Document(240, 100)
+        paint_stroke(d2.layer, b, line, colour=(0, 0, 0))
+    finally:
+        Stroke._thin_ok = old
+    a2 = d2.layer.read(0, 0, 240, 100)[..., 3]
+    assert abs(float(a.sum()) / float(a2.sum()) - 1.0) < 0.2 and float(np.abs(a - a2).mean()) < 0.01
+    u.undo()
+    assert not doc.layer.tiles                               # undone exactly
+    # pressure still sets the width, and brushes whose dabs differ keep the dab path
+    taper = BrushSettings("pen", size=10, min_size=0.1, hardness=1.0, spacing=0.05,
+                          dynamics={"size": {"pressure": Curve()}, "opacity": {}, "flow": {}})
+    d3 = Document(240, 100)
+    paint_stroke(d3.layer, taper, [Sample(20 + i * 3.0, 50, i / 59, i / 233) for i in range(60)], colour=(0, 0, 0))
+    a3 = d3.layer.read(0, 0, 240, 100)[..., 3]
+    assert a3[:, 40].sum() < a3[:, 110].sum() < a3[:, 190].sum()
+    grainy = BrushSettings("chalky", size=6, grain="rough", grain_strength=0.8)
+    big = BrushSettings("big", size=40)
+    for other in (grainy, big):
+        d4 = Document(240, 100)
+        assert paint_stroke(d4.layer, other, line, colour=(0, 0, 0))._thin is False
+
+
+def test_canvas_size_and_image_size_with_undo():
+    from studio.engine.paint import resize
+    from studio.engine.paint.undo import UndoStack
+    doc = Document(600, 400)
+    px = np.zeros((50, 80, 4), np.float32)
+    px[...] = (1, 0, 0, 1)
+    doc.layer.write(500, 330, px)
+    before = doc.composite().copy()
+    u = UndoStack(doc)
+    u.layers_changing("Canvas size")
+    assert resize.canvas_size(doc, 800, 500, (0.5, 0.5)) == (100, 50)      # room added evenly: paint moves with it
+    u.layers_changed()
+    c = doc.composite()
+    assert c.shape[:2] == (500, 800) and tuple(c[390, 610]) == (1, 0, 0, 1) and tuple(c[5, 5]) == (1, 1, 1, 1)
+    assert float(c[..., 1].min()) == 0.0 and int((c[..., 1] == 0).sum()) == 50 * 80   # the paint itself unchanged
+    u.layers_changing("Image size")
+    assert resize.image_size(doc, 400, 250) == (0.5, 0.5)                  # everything at half size
+    u.layers_changed()
+    c = doc.composite()
+    assert c.shape[:2] == (250, 400) and c[202, 320, 1] < 0.02 and c[100, 100, 1] > 0.98
+    assert abs(float((1 - c[..., 1]).sum()) - 50 * 80 / 4) < 30            # a quarter of the area
+    u.layers_changing("Canvas size")
+    resize.canvas_size(doc, 300, 200, (0, 0))                              # cropped from the bottom right
+    u.layers_changed()
+    assert (doc.width, doc.height) == (300, 200)
+    for _ in range(3):
+        u.undo()
+    assert (doc.width, doc.height) == (600, 400) and np.array_equal(doc.composite(), before)
+    u.redo()
+    assert (doc.width, doc.height) == (800, 500)
+    with pytest.raises(ValueError):
+        resize.canvas_size(doc, 5, 5)

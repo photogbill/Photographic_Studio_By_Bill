@@ -5,16 +5,20 @@ fit (0), 100 % (1). Pen and mouse both paint; the pen's eraser end erases; Alt +
 is used as it arrives (tablet-event compression is turned off in studio/app/main.py), with its own timestamp, and
 nothing is predicted ahead of the pen.
 
-The picture is kept as an 8-bit display copy; only the rectangles a stroke changes are composited again.
+The picture is kept as an 8-bit display copy; only the rectangles a stroke changes are composited again, and only
+those rectangles are redrawn on the screen. Pen samples that arrive between two screen frames are painted together
+(none is dropped): the screen work happens once a frame, not once a pen report (a pen reports 200 times a second or
+more). ``latency`` keeps how long each frame's oldest sample waited from arriving to being on the screen.
 """
 from __future__ import annotations
 
+import collections
 import logging
 import math
 import time
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPointingDevice, QTransform
 from PySide6.QtWidgets import QWidget
 
@@ -36,6 +40,7 @@ class PaintCanvas(QWidget):
     message = Signal(str)
     selection_changed = Signal()
     popup_requested = Signal(object)   # global QPoint: right click / pen barrel button opens the pop-up palette
+    size_dragged = Signal(float)       # Shift + drag sideways on the canvas: the brush size wanted
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -78,7 +83,18 @@ class PaintCanvas(QWidget):
         self.vision = "normal"            # colour-blindness preview (view only)
         self._stroke = None
         self._smoother = None
+        self._down = False                # between press and release (any tool)
+        self._queue: list = []            # pen samples waiting for the next screen frame
+        self._frame = QTimer(self, interval=8, timeout=self._flush)
+        self._frame.setSingleShot(True)
+        self._lat_t0 = None               # when the oldest sample not yet on the screen arrived
+        self.latency = collections.deque(maxlen=600)   # ms from a sample arriving to its paint being drawn
+        self.queue_peak = 0               # the most samples painted in one frame (how far behind the pen it got)
         self._pan_from = None
+        self._size_drag = None            # Shift + drag: (where it began, the size then)
+        self._moving = False              # the view is being panned / zoomed / turned: draw fast, then sharp
+        self._settle = QTimer(self, interval=140, timeout=self._settled)
+        self._settle.setSingleShot(True)
         self._space = False
         self._cursor = None
         self._t0 = time.perf_counter()
@@ -93,6 +109,27 @@ class PaintCanvas(QWidget):
                             QImage.Format.Format_RGBA8888_Premultiplied)
         self.refresh()
         self.fit()
+
+    def resized(self):
+        """The painting's size changed (canvas size, image size, or undo of one): a new display copy."""
+        doc = self.doc
+        self._img = np.zeros((doc.height, doc.width, 4), np.uint8)
+        self._qimg = QImage(self._img.data, doc.width, doc.height, doc.width * 4,
+                            QImage.Format.Format_RGBA8888_Premultiplied)
+        self._sel_for = None
+        self.refresh()
+        self.fit()
+        self.selection_changed.emit()
+
+    def _view_moved(self):
+        """Panning, zooming and turning redraw the whole canvas: while that goes on the picture is drawn
+        unfiltered (several times faster), and once more, filtered, when the movement stops."""
+        self._moving = True
+        self._settle.start()
+
+    def _settled(self):
+        self._moving = False
+        self.update()
 
     def dry_tick(self):
         """Watercolour: a few steps of flow and drying for every wet layer, then show what changed."""
@@ -146,7 +183,53 @@ class PaintCanvas(QWidget):
             sim = simulate_vision(px[..., :3] / np.maximum(a, 1e-8), self.vision)
             px = np.concatenate([sim * a, px[..., 3:4]], -1).astype(np.float32)
         self._img[y0:y1, x0:x1] = self._to_screen(px)
-        self.update()
+        if rect is None:
+            self.update()
+        else:                                                  # only the changed part of the screen is redrawn
+            self.update(self._screen_rect(x0, y0, x1, y1))
+
+    def _screen_rect(self, x0, y0, x1, y1) -> QRect:
+        """A rectangle of the painting as a rectangle of this widget (a little larger, for filtered edges)."""
+        return self.transform().mapRect(QRectF(x0, y0, x1 - x0, y1 - y0)).toAlignedRect().adjusted(-3, -3, 3, 3)
+
+    def _cursor_rect(self, pos) -> QRect:
+        r = (self.brush.size * self.zoom / 2 if self.brush is not None else 0) + 5
+        return QRect(int(pos.x() - r), int(pos.y() - r), int(2 * r) + 2, int(2 * r) + 2)
+
+    def _move_cursor(self, pos):
+        """The brush outline follows the pointer: only its old and new places are redrawn, not the whole canvas."""
+        old, self._cursor = self._cursor, pos
+        if self.tool != "brush" or self.brush is None:
+            return
+        if old is not None:
+            self.update(self._cursor_rect(old))
+        if pos is not None:
+            self.update(self._cursor_rect(pos))
+
+    def _enqueue(self, s):
+        """A pen sample during a drag: kept for the next screen frame (about 8 ms away at most)."""
+        if self._lat_t0 is None:
+            self._lat_t0 = time.perf_counter()
+        self._queue.append(s)
+        if not self._frame.isActive():
+            self._frame.start()
+
+    def _flush(self):
+        """Paint every waiting sample, then composite and redraw the changed area once."""
+        q, self._queue = self._queue, []
+        self._frame.stop()
+        if not q:
+            return
+        self.queue_peak = max(self.queue_peak, len(q))
+        if self._stroke is None:                               # selections, gradients, transforms, liquify
+            for s in q:
+                self._feed(s)
+            return
+        rect = None
+        for s in q:
+            rect = _union(rect, self._feed_brush(s))
+        if rect:
+            self.refresh(rect)
 
     def _to_screen(self, px):
         """Premultiplied sRGB -> 8-bit for this monitor. With a monitor profile the picture goes the way Develop's
@@ -223,20 +306,27 @@ class PaintCanvas(QWidget):
         self._view_note()
 
     def _view_note(self):
+        self._view_moved()
         self.update()
         rot = f", rotated {self.angle:.0f}°" if self.angle else ""
         self.view_changed.emit(f"{self.zoom * 100:.0f} %{rot}{', mirrored' if self.mirror else ''}")
 
     # ---- drawing the widget
-    def paintEvent(self, _):
+    def paintEvent(self, ev):
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#1a1f2b"))
-        p.setTransform(self.transform())
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, self.zoom < 2)
+        clip = ev.rect() if ev is not None else self.rect()    # only what has to be redrawn
+        p.setClipRect(clip)
+        p.fillRect(clip, QColor("#1a1f2b"))
+        t = self.transform()
+        p.setTransform(t)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, self.zoom < 2 and not self._moving)
         r = QRectF(0, 0, self.doc.width, self.doc.height)
+        inv, _ok = t.inverted()
+        src = QRectF(inv.mapRect(QRectF(clip)).toAlignedRect().adjusted(-2, -2, 2, 2)).intersected(r)
         if self.doc.background is None:                        # checkerboard under a see-through canvas
-            p.fillRect(r, QColor("#cfcfcf"))
-        p.drawImage(r, self._qimg)
+            p.fillRect(src, QColor("#cfcfcf"))
+        if not src.isEmpty():
+            p.drawImage(src, self._qimg, src)                  # the part of the picture under the redrawn area
         p.setPen(QPen(QColor(0, 0, 0, 90), 0))
         p.drawRect(r)
         sel = self.doc.selection
@@ -249,7 +339,8 @@ class PaintCanvas(QWidget):
                 self._sel_img = QImage(img.data, sel.shape[1], sel.shape[0], 4 * sel.shape[1],
                                        QImage.Format.Format_RGBA8888).copy()
                 self._sel_for = sel
-            p.drawImage(r, self._sel_img)
+            if not src.isEmpty():
+                p.drawImage(src, self._sel_img, src)
         if self._sel:                                          # the outline being drawn
             p.setPen(QPen(QColor(34, 211, 238, 230), 0))
             pts = self._sel_outline()
@@ -269,6 +360,9 @@ class PaintCanvas(QWidget):
             p.setPen(QPen(QColor(0, 0, 0, 160), 1))
             p.drawEllipse(self._cursor, d / 2 + 1, d / 2 + 1)
         p.end()
+        if self._lat_t0 is not None and not self._queue:       # the waiting samples are on the screen now
+            self.latency.append((time.perf_counter() - self._lat_t0) * 1000.0)
+            self._lat_t0 = None
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -603,14 +697,18 @@ class PaintCanvas(QWidget):
             self._grad = (self._grad[0], QPointF(s.x, s.y))
             self.update()
             return
-        if self._stroke is None:
-            return
-        rect = None
-        for o in self._smoother.feed(s):
-            r = self._stroke.add(o)
-            rect = _union(rect, r)
+        rect = self._feed_brush(s)
         if rect:
             self.refresh(rect)
+
+    def _feed_brush(self, s: Sample):
+        """One sample into the brush stroke; returns the changed rectangle (not yet composited or shown)."""
+        if self._stroke is None:
+            return None
+        rect = None
+        for o in self._smoother.feed(s):
+            rect = _union(rect, self._stroke.add(o))
+        return rect
 
     def _end(self):
         if self.tool == "transform":
@@ -654,10 +752,11 @@ class PaintCanvas(QWidget):
                 "device": e.device().name() if e.device() else "", "x": pos.x(), "y": pos.y(),
                 "buttons": int(e.buttons().value) if hasattr(e.buttons(), "value") else 0}
         self.sample_seen.emit(info)
-        self._cursor = pos
+        self._move_cursor(pos)
         s = self._sample(pos, e.pressure(), e.timestamp(), e.xTilt(), e.yTilt(), e.rotation())
         tp = e.type()
         if tp == e.Type.TabletPress:
+            self._flush()
             if e.button() == Qt.MouseButton.RightButton:
                 self.popup_requested.emit(self.mapToGlobal(pos.toPoint()))
             elif e.modifiers() & Qt.KeyboardModifier.AltModifier:
@@ -666,19 +765,26 @@ class PaintCanvas(QWidget):
                 self.set_clone_source(s.x, s.y)
             elif self._space or e.button() == Qt.MouseButton.MiddleButton:
                 self._pan_from = pos
+            elif (e.modifiers() & Qt.KeyboardModifier.ShiftModifier) and self.tool == "brush" and self.brush:
+                self._size_drag = (pos, self.brush.size)       # Shift + drag sideways: brush size (as in Krita)
             else:
+                self._down = True
                 self._begin(s, eraser or self.eraser_mode)
         elif tp == e.Type.TabletMove:
             if self._pan_from is not None:
                 self.pan += pos - self._pan_from
                 self._pan_from = pos
+                self._view_moved()
                 self.update()
-            elif self._stroke is not None:
-                self._feed(s)
-            else:
-                self.update()
+            elif self._size_drag is not None:
+                self._drag_size(pos)
+            elif self._down:
+                self._enqueue(s)                               # painted with the next screen frame
         elif tp == e.Type.TabletRelease:
             self._pan_from = None
+            self._size_drag = None
+            self._flush()
+            self._down = False
             self._end()
 
     def mousePressEvent(self, e):
@@ -694,28 +800,39 @@ class PaintCanvas(QWidget):
                 self._pick(s)
             elif (e.modifiers() & Qt.KeyboardModifier.ControlModifier) and self._is_clone():
                 self.set_clone_source(s.x, s.y)
+            elif (e.modifiers() & Qt.KeyboardModifier.ShiftModifier) and self.tool == "brush" and self.brush:
+                self._size_drag = (pos, self.brush.size)
             else:
+                self._down = True
                 self._begin(s, self.eraser_mode)
 
     def mouseMoveEvent(self, e):
         pos = e.position()
-        self._cursor = pos
+        self._move_cursor(pos)
         if self._pan_from is not None:
             self.pan += pos - self._pan_from
             self._pan_from = pos
+            self._view_moved()
             self.update()
-        elif self._stroke is not None:
-            self._feed(self._sample(pos, 1.0, None))
-        else:
-            self.update()
+        elif self._size_drag is not None:
+            self._drag_size(pos)
+        elif self._down:
+            self._enqueue(self._sample(pos, 1.0, None))
+
+    def _drag_size(self, pos):
+        start, size0 = self._size_drag
+        dx = (pos.x() - start.x()) / max(self.zoom, 0.05)      # a screen pixel of drag is a screen pixel of brush
+        self.size_dragged.emit(float(min(1000.0, max(1.0, size0 + dx))))
 
     def mouseReleaseEvent(self, e):
         self._pan_from = None
+        self._size_drag = None
+        self._flush()
+        self._down = False
         self._end()
 
     def leaveEvent(self, e):
-        self._cursor = None
-        self.update()
+        self._move_cursor(None)
 
     def wheelEvent(self, e):
         f = 1.15 ** (e.angleDelta().y() / 120)

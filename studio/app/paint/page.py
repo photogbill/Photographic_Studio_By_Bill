@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, 
                                QPushButton, QScrollArea, QSlider, QTabWidget, QToolButton, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
-from ...engine.paint import autosave, keymap, ora, swatches as swatch_files
+from ...engine.paint import autosave, keymap, ora, resize as _resize, swatches as swatch_files
 from ...engine.paint.brush import MODES as PAINT_MODES, SMUDGE_KINDS, presets
 from ...engine.paint.colour import SPACES, from_hex, to_hex
 from ...engine.paint.fill import FILL_SOURCES, GAP_NOTE, GRADIENT_KINDS
@@ -30,8 +30,8 @@ from ...engine.paint.tiles import BLEND_MODES, GROUP_BLEND, GROUP_NOTE, Document
 from .. import theme as T
 from ..common import Settings, report_problem
 from .canvas import PaintCanvas
-from .tabletcheck import TabletCheck
-from .widgets import ColourWheel, CurveBox, GamutPicker, SwatchGrid, TrianglePicker
+from .tabletcheck import PenSetup, PressureMeter, TabletCheck
+from .widgets import ColourWheel, CurveBox, GamutPicker, PenSlider, SwatchGrid, ToolRow, TrianglePicker
 
 log = logging.getLogger("studio.paint")
 
@@ -46,7 +46,7 @@ SIZES = [("2000 x 1500 (sketch)", 2000, 1500), ("A4 at 300 dpi (2480 x 3508)", 2
 
 
 def _slider(lo, hi, val):
-    s = QSlider(Qt.Orientation.Horizontal)
+    s = PenSlider()                                # press anywhere and it jumps there: made for a pen
     s.setRange(lo, hi)
     s.setValue(val)
     return s
@@ -67,17 +67,22 @@ class PaintPage(QWidget):
         self.recent: list = []
         self.saver = None
         self._asked_recovery = False
+        self._hints_on = bool(self.settings.get("paint_hints", False))
+        self._hint_labels: list = []
+        self._building = True
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         self.bar = self._toolbar()
         root.addWidget(self.bar)
-        mid = QHBoxLayout()
-        mid.setSpacing(0)
+        from PySide6.QtWidgets import QSplitter
+        self.split = QSplitter(Qt.Orientation.Horizontal)       # drag the edge to make the panel wider or narrower
+        self.split.setChildrenCollapsible(False)
         self.canvas = PaintCanvas()
-        mid.addWidget(self.canvas, 1)
+        self.split.addWidget(self.canvas)
         self.side = QTabWidget()
-        self.side.setFixedWidth(330)
+        self.side.setMinimumWidth(270)
+        self.side.setUsesScrollButtons(True)
         self.side.addTab(self._scroll(self._brush_tab()), "Brush")
         self.side.addTab(self._scroll(self._colour_tab()), "Colour")
         self.side.addTab(self._scroll(self._layers_tab()), "Layers")
@@ -89,8 +94,39 @@ class PaintPage(QWidget):
         self.side.addTab(self._scroll(self._keys_tab()), "Keys")
         self.tablet = TabletCheck()
         self.side.addTab(self._scroll(self.tablet), "Tablet check")
-        mid.addWidget(self.side)
-        root.addLayout(mid, 1)
+        # the pressure bar on the canvas: is the pen's pressure making the trip? (Bill, 2026-11-29)
+        self.pressure_meter = PressureMeter(self.canvas)
+        self.meter_cb = QCheckBox("Show the pressure bar on the canvas")
+        self.meter_cb.setToolTip("A small bar in the canvas's bottom-left corner: it fills as you press, so you can "
+                                 "see that your pen's pressure reaches Paint")
+        self.meter_cb.setChecked(bool(self.settings.get("paint_pressure_bar", True)))
+        self.meter_cb.toggled.connect(self._show_meter)
+        self.tablet.layout().insertWidget(1, self.meter_cb)
+        self.pressure_meter.setVisible(self.meter_cb.isChecked())
+        self.tablet.meter = self.pressure_meter      # the test box and the canvas both feed it
+        self.tablet.canvas = self.canvas
+        self.tablet.setup_b.clicked.connect(lambda: self.open_pen_setup())
+        self.split.addWidget(self.side)
+        # the painter's layout: colour and brushes on the left, layers and the rest on the right, the painting
+        # between them (as Krita is usually set up); "one side" keeps everything in the right panel
+        self.left = QTabWidget()
+        self.left.setMinimumWidth(270)
+        self.split.insertWidget(0, self.left)
+        self.split.setStretchFactor(0, 0)
+        self.split.setStretchFactor(1, 1)
+        self.split.setStretchFactor(2, 0)
+        side_w = max(270, min(900, int(self.settings.get("paint_side_width", 340) or 340)))
+        left_w = max(270, min(900, int(self.settings.get("paint_left_width", 320) or 320)))
+        self.split.setSizes([left_w, 1400, side_w])
+        self.split.splitterMoved.connect(self._panel_widths)
+        root.addWidget(self.split, 1)
+        self.set_layout(self.settings.get("paint_layout", "painter"), remember=False)
+        self._building = False
+        for lb in (self.tip_lbl, self.gamut_lbl, self.sw_note, self.sel_note, self.space_lbl, self.proof_lbl,
+                   self.assist_note, self.sym_note, self.keys_note):
+            if lb in self._hint_labels:            # these say what is, not what to do: always shown
+                self._hint_labels.remove(lb)
+                lb.setVisible(True)
         c = self.canvas
         c.sample_seen.connect(self._sample)
         c.colour_picked.connect(self.set_colour)
@@ -98,6 +134,7 @@ class PaintPage(QWidget):
         c.view_changed.connect(lambda t: self.view_lbl.setText(t))
         c.message.connect(self._say)
         c.popup_requested.connect(self.popup)
+        c.size_dragged.connect(lambda v: self.s_size.setValue(int(round(v))))
         c.selection_changed.connect(self._selection_changed)
         self._load_prefs()
         self.picker_cb.setCurrentIndex(int(self.settings.get("paint_picker", 0) or 0))
@@ -126,27 +163,29 @@ class PaintPage(QWidget):
         return s
 
     def _toolbar(self):
-        w = QWidget()
+        w = ToolRow()                              # never wider than the window: what does not fit goes into "⋯"
         w.setObjectName("toolbar")
-        h = QHBoxLayout(w)
-        h.setContentsMargins(8, 6, 8, 6)
+        gap = [0]
 
         def btn(text, fn, tip=""):
             b = QToolButton()
             b.setText(text)
             b.setToolTip(tip)
             b.clicked.connect(fn)
-            h.addWidget(b)
+            w.add(b, gap[0])
+            gap[0] = 0
             return b
         btn("New", self.new, "A new painting")
         btn("Open", self.open, "Open an OpenRaster (.ora) painting (Krita, GIMP, MyPaint read and write it too)")
         btn("Save", self.save, "Save the painting as .ora, with its layers (Ctrl+S)")
         btn("Save as", self.save_as, "Save under a new name (Ctrl+Shift+S)")
         btn("Export", self.export, "A flat PNG, TIFF or JPEG, named NAME_Studio")
-        h.addSpacing(12)
+        btn("Size", lambda: self.size_box(), "Change this painting's size: more or less paper around the paint "
+                                             "(canvas size), or the whole painting stretched (image size)")
+        gap[0] = 12
         btn("Undo", self.undo, "Ctrl+Z")
         btn("Redo", self.redo, "Ctrl+Shift+Z or Ctrl+Y")
-        h.addSpacing(12)
+        gap[0] = 12
         self.tool_btns = {}
         for key, text, tip in (("brush", "Brush", "B: paint with the chosen brush"),
                                ("fill", "Fill", "F: fill an area (settings in the Fill tab)"),
@@ -157,7 +196,7 @@ class PaintPage(QWidget):
         self.erase_btn = btn("Eraser", lambda: self.set_eraser(not self.canvas.eraser_mode),
                              "E: paint takes paint away (the pen's eraser end always erases)")
         self.erase_btn.setCheckable(True)
-        h.addSpacing(12)
+        gap[0] = 12
         btn("Fit", lambda: self.canvas.fit(), "0: the whole painting in view")
         btn("100 %", lambda: self.canvas.set_zoom(1.0), "1: actual pixels")
         btn("⟲", lambda: self.canvas.rotate_by(-15), "4: rotate the view left")
@@ -167,7 +206,7 @@ class PaintPage(QWidget):
         self.value_cb = QCheckBox("Values")
         self.value_cb.setToolTip("Show the painting in greys to check light and dark (the painting is not changed)")
         self.value_cb.toggled.connect(self._value_view)
-        h.addWidget(self.value_cb)
+        w.add(self.value_cb, 12)
         from ...engine.paint.aids import VISION
         self.vision_cb = QComboBox()
         for k, (n, best, weak) in VISION.items():
@@ -178,20 +217,83 @@ class PaintPage(QWidget):
         self.vision_cb.setToolTip("See the painting as people with colour blindness do (the painting is not "
                                   "changed; Machado 2009)")
         self.vision_cb.currentIndexChanged.connect(self._vision)
-        h.addWidget(self.vision_cb)
-        h.addStretch(1)
+        w.add(self.vision_cb)
+        self.hints_btn = btn("Hints", lambda: self.set_hints(self.hints_btn.isChecked()),
+                             "Show the notes in the panels that say what each brush, mode and tool is best for "
+                             "and weak at. Off: the same notes are in the tooltips.")
+        self.hints_btn.setCheckable(True)
+        self.hints_btn.setChecked(self._hints_on)
+        self.layout_btn = btn("Two sides", lambda: self.set_layout("painter" if self.layout_btn.isChecked() else "one"),
+                              "On: colour and brushes on the left, layers and the rest on the right, the painting "
+                              "between them. Off: every panel on the right.")
+        self.layout_btn.setCheckable(True)
+        # fixed-width labels at the right end: their changing text never changes the bar's width
         self.view_lbl = QLabel("")
         self.view_lbl.setStyleSheet(f"color:{T.DIM}")
-        h.addWidget(self.view_lbl)
+        self.view_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        w.add_right(self.view_lbl, 190)
         self.title_lbl = QLabel("")
-        h.addWidget(self.title_lbl)
+        w.add_right(self.title_lbl, 190)
         return w
 
     def _note(self, text=""):
         lb = QLabel(text)
         lb.setWordWrap(True)
         lb.setStyleSheet(f"color:{T.DIM}")
+        if getattr(self, "_building", False):      # a panel note: shown only while Hints is on
+            self._hint_labels.append(lb)
+            lb.setVisible(self._hints_on)
         return lb
+
+    LEFT_TABS = ("Colour", "Brush")                # the painter's layout puts these on the left
+
+    def set_layout(self, kind: str, remember: bool = True):
+        """"painter": colour and brushes left, the rest right. "one": everything in the right panel."""
+        kind = "one" if kind == "one" else "painter"
+        self.layout_kind = kind
+        src, dst = (self.side, self.left) if kind == "painter" else (self.left, self.side)
+        names = self.LEFT_TABS                     # put back one at a time at the front: Brush, Colour
+        for name in names:
+            for i in range(src.count()):
+                if src.tabText(i) == name:
+                    w = src.widget(i)
+                    src.removeTab(i)
+                    if kind == "painter":
+                        dst.addTab(w, name)
+                    else:
+                        dst.insertTab(0, w, name)             # back where they were: Brush, Colour first
+                    break
+        self.left.setVisible(kind == "painter" and not self.side.isHidden())
+        if kind == "one":
+            self.side.setCurrentIndex(0)
+        if hasattr(self, "layout_btn"):
+            self.layout_btn.setChecked(kind == "painter")
+        if remember:
+            self.settings.set("paint_layout", kind)
+
+    def show_tab(self, name: str):
+        """Bring a panel to the front, whichever side it is on."""
+        for tabs in (self.left, self.side):
+            for i in range(tabs.count()):
+                if tabs.tabText(i) == name:
+                    tabs.setCurrentIndex(i)
+                    return True
+        return False
+
+    def _panel_widths(self, *_):
+        self.settings.set("paint_side_width", self.side.width())
+        if not self.left.isHidden():
+            self.settings.set("paint_left_width", self.left.width())
+
+    def set_hints(self, on: bool):
+        """Hints (the "best for / weak at" notes in the panels). Off by default: a painter does not want to read
+        while painting (a painter's report, 2026-11-29). Every note is still there as a tooltip."""
+        self._hints_on = bool(on)
+        self.settings.set("paint_hints", self._hints_on)
+        for lb in self._hint_labels:
+            lb.setVisible(self._hints_on)
+        if self.hints_btn.isChecked() != self._hints_on:
+            self.hints_btn.setChecked(self._hints_on)
 
     def _brush_tab(self):
         w = QWidget()
@@ -210,6 +312,12 @@ class PaintPage(QWidget):
         frow.addWidget(self.brush_cat)
         frow.addWidget(self.brush_find)
         v.addLayout(frow)
+        self.full_pack_cb = QCheckBox("Show the full pack")
+        self.full_pack_cb.setToolTip("The list starts with one or two brushes of each kind. Tick this for every "
+                                     "built-in brush. Find a brush searches all of them either way.")
+        self.full_pack_cb.setChecked(bool(self.settings.get("paint_full_pack", False)))
+        self.full_pack_cb.toggled.connect(self._full_pack)
+        v.addWidget(self.full_pack_cb)
         self.brush_list = QListWidget()
         self.brush_list.setMaximumHeight(230)
         for b in self.brushes:
@@ -217,7 +325,11 @@ class PaintPage(QWidget):
             it.setToolTip(f"{b.tags}\nBest for: {b.best_for}\nWeak at: {b.weak_at}")
             self.brush_list.addItem(it)
         self.brush_list.currentRowChanged.connect(self.select_brush)
+        from PySide6.QtCore import QSize
+        self.brush_list.setIconSize(QSize(*self.THUMB))     # each brush shows a stroke painted by the real engine
+        self._thumb_timer = QTimer(self, interval=25, timeout=self._next_thumb)
         v.addWidget(self.brush_list)
+        self._filter_brushes()
         self.brush_note = self._note()
         v.addWidget(self.brush_note)
         f = QFormLayout()
@@ -226,10 +338,14 @@ class PaintPage(QWidget):
         self.s_opac = _slider(1, 100, 100)
         self.s_flow = _slider(1, 100, 100)
         self.s_space = _slider(2, 100, 10)
+        self._slider_lbls = {}
         for name, s in (("Size", self.s_size), ("Hardness", self.s_hard), ("Opacity", self.s_opac),
                         ("Flow", self.s_flow), ("Spacing", self.s_space)):
             s.valueChanged.connect(self._brush_from_ui)
-            f.addRow(name, s)
+            lb = QLabel(name)
+            lb.setMinimumWidth(104)                # room for the number, so the sliders do not shift as it changes
+            self._slider_lbls[name] = (lb, s)
+            f.addRow(lb, s)
         self.mode_cb = QComboBox()
         for k, (name, _, _) in PAINT_MODES.items():
             self.mode_cb.addItem(name, k)
@@ -270,8 +386,9 @@ class PaintPage(QWidget):
                       "tip, scatter and colour jitter")
         eb.clicked.connect(lambda: self.open_brush_editor())
         v.addWidget(eb)
-        ib = QPushButton("Import brushes (.abr, .sut, .kpp, .gbr, .gih)…")
-        ib.setToolTip("Brushes from Photoshop, Clip Studio, Krita and GIMP. The tips come across; most of the other "
+        ib = QPushButton("Import brushes…")
+        ib.setToolTip("Brushes from Photoshop (.abr), Clip Studio (.sut), Krita (.kpp) and GIMP (.gbr, .gih). The "
+                      "tips come across; most of the other "
                       "programs' settings do not, so set the dynamics in Edit brush afterwards.")
         ib.clicked.connect(lambda: self.import_brushes())
         v.addWidget(ib)
@@ -303,6 +420,10 @@ class PaintPage(QWidget):
         self.smooth_note = self._note()
         v.addWidget(self.smooth_note)
         v.addWidget(QLabel("Your pen's pressure curve (for every brush)"))
+        psb = QPushButton("Pen setup…")
+        psb.setToolTip("Measure your lightest and hardest press, set the sensitivity and watch your strokes change")
+        psb.clicked.connect(lambda: self.open_pen_setup())
+        v.addWidget(psb)
         self.curve_cb = QComboBox()
         self.curve_cb.addItems(list(PRESETS))
         self.curve_cb.addItem("Custom")
@@ -344,6 +465,7 @@ class PaintPage(QWidget):
             self.settings.set("paint_picker", i)
         self.picker_cb.currentIndexChanged.connect(pick_picker)
         v.addWidget(self.picker_cb)
+        self.picker_stack.setFixedHeight(250)          # never squeezed when the labels below it grow
         v.addWidget(self.picker_stack)
         v.addWidget(self.picker_note)
         row = QHBoxLayout()
@@ -556,7 +678,9 @@ class PaintPage(QWidget):
         self.tip_lbl.setText("Tip: picture" if b.tip is not None else "Tip: round")
         self.brush_note.setText(f"<b>Best for:</b> {b.best_for}<br><b>Weak at:</b> {b.weak_at}")
         self._mode_note()
+        self._slider_numbers()
         self.canvas.brush = b
+        self.canvas.update()
         self.set_eraser(False) if not b.eraser else None
 
     def _brush_from_ui(self):
@@ -573,7 +697,12 @@ class PaintPage(QWidget):
         b.colour_rate = self.sm_rate.value() / 100
         b.smudge_all = self.sm_all.isChecked()
         self._mode_note()
+        self._slider_numbers()
         self.canvas.update()
+
+    def _slider_numbers(self):
+        for name, (lb, s) in self._slider_lbls.items():
+            lb.setText(f"{name}  {s.value()} {'px' if name == 'Size' else '%'}")
 
     def _mode_note(self):
         b = self.brushes[self.brush_i]
@@ -587,6 +716,8 @@ class PaintPage(QWidget):
             kn, kb, kw = SMUDGE_KINDS[b.smudge_kind]
             text += f"<br>{kn}: best for {kb}. Weak at: {kw}. (Mix colours does not apply to smudging.)"
         self.mode_note.setText(text)
+        for cb in (self.mode_cb, self.space_cb):       # the same words as a tooltip when Hints is off
+            cb.setToolTip(text.replace("<br>", "\n"))
 
     def load_mypaint(self, paths=None):
         """Add MyPaint brushes to the list (the .myb files are copied into Paint's brushes folder, so they stay)."""
@@ -640,6 +771,7 @@ class PaintPage(QWidget):
             log.info("saved brushes not read: %s", err)
             return
         names = [b.name for b in self.brushes]
+        self._mine = {b.name for b in mine}             # the painter's own: always in the list
         for b in mine:
             if b.name in names:
                 self.brushes[names.index(b.name)] = b
@@ -650,10 +782,96 @@ class PaintPage(QWidget):
     def _filter_brushes(self, *_):
         cat = self.brush_cat.currentData()
         words = self.brush_find.text().lower().split()
+        from ...engine.paint.pack import is_extra
+        full = self.full_pack_cb.isChecked() or bool(words)        # a search looks through the whole pack
+        mine = getattr(self, "_mine", set())
         for i, b in enumerate(self.brushes):
             text = f"{b.name} {b.best_for} {b.tags}".lower()
             show = (not cat or b.tags == cat) and all(w in text for w in words)
+            if show and not full and i != self.brush_i and b.name not in mine and is_extra(b.name):
+                show = False                                       # outside the starter set: hidden, not deleted
             self.brush_list.item(i).setHidden(not show)
+        self._want_thumbs()
+
+    THUMB = (104, 30)
+
+    def _thumb_file(self, b):
+        import hashlib
+        import json
+        from ...engine.paint import brushfile
+        try:
+            key = json.dumps(brushfile.to_dict(b), sort_keys=True, default=str)
+        except (TypeError, ValueError):
+            key = repr(sorted((k, str(v)) for k, v in vars(b).items()))
+        return brushfile.brush_dir().parent / "brush_thumbs" / (hashlib.sha1(key.encode()).hexdigest()[:20] + ".png")
+
+    def brush_thumb(self, i: int):
+        """The stroke picture for brush ``i``: from the cache beside the app, or painted now and kept."""
+        from PySide6.QtGui import QImage
+        from ...engine.paint import brushfile
+        b = self.brushes[i]
+        w, h = self.THUMB
+        try:
+            f = self._thumb_file(b)
+            if f.is_file():
+                pm = QPixmap(str(f))
+                if not pm.isNull():
+                    return QIcon(pm)
+        except OSError:
+            f = None
+        try:
+            a = np.ascontiguousarray(brushfile.preview(b, w * 2, h * 2))
+        except Exception:                              # noqa: BLE001  (a brush with nothing to show, e.g. Clone)
+            log.debug("no preview for %s", b.name, exc_info=True)
+            return None
+        img = QImage(a.data, a.shape[1], a.shape[0], 3 * a.shape[1], QImage.Format.Format_RGB888).copy()
+        if f is not None:
+            try:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                img.save(str(f), "PNG")
+            except OSError as err:
+                log.info("brush picture not kept: %s", err)
+        return QIcon(QPixmap.fromImage(img))
+
+    def _next_thumb(self):
+        """One brush picture per tick, for the brushes in view first, so the window never waits for them."""
+        todo = getattr(self, "_thumb_todo", None)
+        if not todo:
+            self._thumb_timer.stop()
+            return
+        i = todo.pop(0)
+        if i < len(self.brushes) and i not in self._thumb_done:
+            self._thumb_done.add(i)
+            icon = self.brush_thumb(i)
+            it = self.brush_list.item(i)
+            if icon is not None and it is not None:
+                it.setIcon(icon)
+
+    def _want_thumbs(self):
+        done = self.__dict__.setdefault("_thumb_done", set())
+        self._thumb_todo = [i for i in range(len(self.brushes))
+                            if i not in done and not self.brush_list.item(i).isHidden()]
+        if self._thumb_todo and hasattr(self, "_thumb_timer"):
+            self._thumb_timer.start()
+
+    def _full_pack(self, on: bool):
+        self.settings.set("paint_full_pack", bool(on))
+        self._filter_brushes()
+
+    def set_pen_curve(self, curve):
+        """The pen's own pressure curve, from Pen setup: the Brush tab's curve box follows, and it is kept."""
+        self.curve_box.set_curve(curve)
+        self._curve_edited(curve)
+
+    def open_pen_setup(self, show: bool = True):
+        old = getattr(self, "_pen_setup", None)
+        if old is not None:
+            old.close()
+            old.deleteLater()
+        self._pen_setup = PenSetup(self)
+        if show:
+            self._pen_setup.show()
+        return self._pen_setup
 
     def import_brushes(self, paths=None):
         """Brushes from other programs: each becomes a Paint brush, saved beside the app so it stays."""
@@ -700,6 +918,8 @@ class PaintPage(QWidget):
         if it is not None:
             it.setText(b.name)
             it.setToolTip(f"Best for: {b.best_for}\nWeak at: {b.weak_at}")
+        self.__dict__.setdefault("_thumb_done", set()).discard(i)      # its stroke picture is painted again
+        self._want_thumbs()
         if i == self.brush_i:
             self.select_brush(i)
         self.canvas.update()
@@ -758,12 +978,13 @@ class PaintPage(QWidget):
         from ...engine.paint import select
         self.canvas.tool = tool
         self.canvas._sel = None
+        self.canvas.update()
         for k, b in self.tool_btns.items():
             b.setChecked(k == tool)
         for k, b in getattr(self, "sel_btns", {}).items():
             b.setChecked(k == tool)
         if tool in ("fill", "gradient"):
-            self.side.setCurrentIndex(3)                # the Fill tab
+            self.show_tab("Fill")
         if tool in select.TOOLS:
             n, best, weak = select.TOOLS[tool]
             self._say(f"{n}: best for {best}. Weak at: {weak}.")
@@ -2115,7 +2336,11 @@ class PaintPage(QWidget):
         self._refresh_history()
         self._refresh_layers()
         self._set_doc_space_hook()
-        self.canvas.refresh()
+        doc = self.canvas.doc
+        if self.canvas._img.shape[:2] != (doc.height, doc.width):
+            self.canvas.resized()                      # an undone or redone change of size
+        else:
+            self.canvas.refresh()
         self._changed()
         self._say(msg)
 
@@ -2123,17 +2348,29 @@ class PaintPage(QWidget):
     def _title(self):
         doc = self.canvas.doc
         name = os.path.basename(doc.path) if doc.path else "Untitled"
-        self.title_lbl.setText(("● " if doc.dirty else "") + name)
+        full = ("● " if doc.dirty else "") + name
+        self.title_lbl.setText(self.title_lbl.fontMetrics().elidedText(full, Qt.TextElideMode.ElideMiddle,
+                                                                       max(40, self.title_lbl.width() - 4)))
+        self.title_lbl.setToolTip(doc.path or name)
         return name
 
     def _changed(self):
+        """The painting changed. What must happen at once happens here; the panel work (history list, recent
+        colours) waits a moment, so quick strokes one after another are not held up between pen-up and pen-down."""
+        if self.saver:
+            self.saver.changed()
+        self._title()
+        t = getattr(self, "_after_stroke", None)
+        if t is None:
+            t = self._after_stroke = QTimer(self, interval=250, timeout=self._changed_panels)
+            t.setSingleShot(True)
+        t.start()
+
+    def _changed_panels(self):
         if getattr(self, "_shown_active", None) != self.canvas.doc.active:
             self._refresh_layers()                    # a stroke on a group went to a layer inside it
         self._refresh_history()
-        if self.saver:
-            self.saver.changed()
         self._remember_colour() if self.canvas.colour not in self.recent[:1] else None
-        self._title()
 
     def _new_saver(self, title):
         if self.saver:
@@ -2151,22 +2388,187 @@ class PaintPage(QWidget):
             return self.save()
         return r == QMessageBox.StandardButton.Discard
 
-    def new(self):
+    MAX_SIDE = 12000                               # the screen copy alone is 4 bytes a pixel: 12000 x 12000 = 576 MB
+
+    def new(self, size=None, space: str = "srgb", paper=(1.0, 1.0, 1.0)):
+        """A new painting. One box asks for everything: any width and height, or a ready size; the paper; the
+        working colour space (sRGB unless changed). ``size`` (w, h) skips the box (scripts, tests)."""
         if not self._ask_keep():
-            return
-        names = [s[0] for s in SIZES]
-        choice, ok = QInputDialog.getItem(self, "New painting", "Size:", names, 0, False)
-        if not ok:
-            return
-        _, w, h = SIZES[names.index(choice)]
-        from ...engine.paint.space import SPACES
-        snames = [f"{n}: best for {best}" for n, best, _ in SPACES.values()]
-        sp, ok = QInputDialog.getItem(self, "New painting", "Working colour space:", snames, 0, False)
-        if not ok:
-            return
+            return None
+        if size is None:
+            got = self._new_box()
+            if got is None:
+                return None
+            size, space, paper = got
+        w = int(min(self.MAX_SIDE, max(16, size[0])))
+        h = int(min(self.MAX_SIDE, max(16, size[1])))
         doc = Document(w, h)
-        doc.space = list(SPACES)[snames.index(sp)]
+        doc.space = space
+        doc.background = None if paper is None else tuple(paper)
         self._set_doc(doc)
+        self.settings.set("paint_new", {"w": w, "h": h, "space": space, "clear": paper is None})
+        return doc
+
+    def set_canvas_size(self, w: int, h: int, anchor=(0.5, 0.5)):
+        """More or less paper; the paint keeps its size. One undo step."""
+        return self._resize("Canvas size", lambda doc: _resize.canvas_size(doc, w, h, anchor))
+
+    def set_image_size(self, w: int, h: int):
+        """The whole painting stretched to a new size. One undo step."""
+        return self._resize("Image size", lambda doc: _resize.image_size(doc, w, h))
+
+    def _resize(self, name, fn):
+        c = self.canvas
+        if c.transform_session is not None:
+            c.finish_transform(False)
+        u = c.undo
+        u.layers_changing(name)
+        try:
+            fn(c.doc)
+        except ValueError as err:                      # a size out of range: said, nothing changed
+            u._pending = None
+            self._say(str(err))
+            return False
+        except Exception as err:                       # noqa: BLE001
+            u._pending = None
+            report_problem(f"Paint: {name}", err)
+            self._say(f"{name} failed; an error report was saved. Nothing was changed.")
+            return False
+        u.layers_changed()
+        c.doc.dirty = True
+        c.resized()
+        self._refresh_layers()
+        self._changed()
+        self._say(f"{name}: now {c.doc.width} x {c.doc.height} px. Ctrl+Z goes back.")
+        return True
+
+    def size_box(self, show: bool = True):
+        """The Size box for the open painting. ``show=False`` builds it for tests and returns it."""
+        from PySide6.QtWidgets import QDialog, QDialogButtonBox, QSpinBox
+        doc = self.canvas.doc
+        d = QDialog(self)
+        d.setWindowTitle("Size of this painting")
+        f = QFormLayout(d)
+        d.kind = QComboBox()
+        d.kind.addItem("Canvas size: more or less paper, the paint stays as it is", "canvas")
+        d.kind.addItem("Image size: stretch the whole painting", "image")
+        d.kind.setItemData(0, "Best for: more room, trimming edges. Weak at: it cannot make the painting itself "
+                              "bigger.", Qt.ItemDataRole.ToolTipRole)
+        d.kind.setItemData(1, "Best for: a smaller copy for the web, a larger one for print. Weak at: every "
+                              "stretch softens a little, and growing adds no detail.", Qt.ItemDataRole.ToolTipRole)
+        d.w, d.h = QSpinBox(), QSpinBox()
+        for sb, val in ((d.w, doc.width), (d.h, doc.height)):
+            sb.setRange(16, self.MAX_SIDE)
+            sb.setSuffix(" px")
+            sb.setValue(int(val))
+        d.keep = QCheckBox("Keep the shape (width and height change together)")
+        d.keep.setChecked(True)
+        ratio = doc.width / max(1, doc.height)
+        busy = [False]
+
+        def w_changed(v):
+            if d.keep.isChecked() and d.kind.currentData() == "image" and not busy[0]:
+                busy[0] = True
+                d.h.setValue(max(16, int(round(v / ratio))))
+                busy[0] = False
+
+        def h_changed(v):
+            if d.keep.isChecked() and d.kind.currentData() == "image" and not busy[0]:
+                busy[0] = True
+                d.w.setValue(max(16, int(round(v * ratio))))
+                busy[0] = False
+        d.w.valueChanged.connect(w_changed)
+        d.h.valueChanged.connect(h_changed)
+        d.anchor = QComboBox()
+        for name, a in (("the middle", (0.5, 0.5)), ("top left", (0, 0)), ("top", (0.5, 0)), ("top right", (1, 0)),
+                        ("left", (0, 0.5)), ("right", (1, 0.5)), ("bottom left", (0, 1)), ("bottom", (0.5, 1)),
+                        ("bottom right", (1, 1))):
+            d.anchor.addItem(name, a)
+        d.kind.currentIndexChanged.connect(lambda i: (d.anchor.setEnabled(i == 0), d.keep.setEnabled(i == 1)))
+        d.keep.setEnabled(False)
+        f.addRow("Change", d.kind)
+        f.addRow("Width", d.w)
+        f.addRow("Height", d.h)
+        f.addRow(d.keep)
+        f.addRow("Paint stays at", d.anchor)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(d.accept)
+        bb.rejected.connect(d.reject)
+        f.addRow(bb)
+
+        def apply():
+            if d.kind.currentData() == "image":
+                return self.set_image_size(d.w.value(), d.h.value())
+            return self.set_canvas_size(d.w.value(), d.h.value(), d.anchor.currentData())
+        d.apply = apply
+        if not show:
+            return d
+        if d.exec() == QDialog.DialogCode.Accepted:
+            apply()
+        return None
+
+    def _new_box(self, show: bool = True):
+        """The New painting box; returns ((w, h), space, paper) or None. ``show=False`` builds it for tests and
+        returns the box itself."""
+        from PySide6.QtWidgets import QDialog, QDialogButtonBox, QSpinBox
+        from ...engine.paint.space import SPACES as WORK
+        last = self.settings.get("paint_new") or {}
+        d = QDialog(self)
+        d.setWindowTitle("New painting")
+        f = QFormLayout(d)
+        d.preset = QComboBox()
+        d.preset.addItem("Your own size")
+        for name, _, _ in SIZES:
+            d.preset.addItem(name)
+        d.w, d.h = QSpinBox(), QSpinBox()
+        for sb, val in ((d.w, last.get("w", 2000)), (d.h, last.get("h", 1500))):
+            sb.setRange(16, self.MAX_SIDE)
+            sb.setSuffix(" px")
+            sb.setSingleStep(100)
+            sb.setValue(int(val))
+        turn = QPushButton("Turn (portrait / landscape)")
+        d.paper = QComboBox()
+        d.paper.addItem("White paper", False)
+        d.paper.addItem("See-through (no paper)", True)
+        d.paper.setCurrentIndex(1 if last.get("clear") else 0)
+        d.space = QComboBox()
+        for k, (n, best, weak) in WORK.items():
+            d.space.addItem(n, k)
+            d.space.setItemData(d.space.count() - 1, f"Best for: {best}. Weak at: {weak}.",
+                                Qt.ItemDataRole.ToolTipRole)
+        d.space.setCurrentIndex(max(0, d.space.findData(last.get("space", "srgb"))))
+        d.space.setToolTip("The colour space the painting is kept in. sRGB suits nearly everything; the others "
+                           "are for print and HDR work (each line's tooltip says what it is best for).")
+
+        def chosen(i):
+            if i > 0:
+                _, pw, ph = SIZES[i - 1]
+                d.w.setValue(pw)
+                d.h.setValue(ph)
+
+        def swap():
+            a, b = d.w.value(), d.h.value()
+            d.w.setValue(b)
+            d.h.setValue(a)
+        d.preset.activated.connect(chosen)
+        turn.clicked.connect(swap)
+        f.addRow("Ready sizes", d.preset)
+        f.addRow("Width", d.w)
+        f.addRow("Height", d.h)
+        f.addRow(turn)
+        f.addRow("Paper", d.paper)
+        f.addRow("Colour space", d.space)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(d.accept)
+        bb.rejected.connect(d.reject)
+        f.addRow(bb)
+        d.values = lambda: ((d.w.value(), d.h.value()), d.space.currentData(),
+                            None if d.paper.currentData() else (1.0, 1.0, 1.0))
+        if not show:
+            return d
+        if d.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return d.values()
 
     def _set_doc_space_hook(self):
         if hasattr(self, "space_lbl"):
@@ -2425,15 +2827,27 @@ class PaintPage(QWidget):
 
     # ------------------------------------------------------------------ misc
     def toggle_canvas_only(self):
-        on = self.side.isVisible()
+        """Tab: the painting and nothing else. The panel, the bar and the Studio's own sidebar all go, and come
+        back with Tab."""
+        on = not self.side.isHidden()
         self.side.setVisible(not on)
+        self.left.setVisible(not on and self.layout_kind == "painter")
         self.bar.setVisible(not on)
+        win = self.window()
+        if hasattr(win, "hide_sidebar"):
+            win.hide_sidebar(on)
+
+    def _show_meter(self, on: bool):
+        self.settings.set("paint_pressure_bar", bool(on))
+        self.pressure_meter.setVisible(bool(on))
+        self.pressure_meter._place()
 
     def _sample(self, info):
-        self.tablet.seen(info)
+        self.tablet.seen(info)                       # (passes it on to the pressure bar too)
         if info.get("kind") == "tablet":
             self.curve_box.live = info["pressure"] if info["pressure"] > 0 else None
-            self.curve_box.update()
+            if self.curve_box.isVisible():
+                self.curve_box.update()
 
     # ------------------------------------------------------------------ keys (pen and tablet keys too)
     def _actions(self):

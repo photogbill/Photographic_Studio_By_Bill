@@ -157,14 +157,14 @@ class UndoStack:
         if isinstance(self.current.step, _TileStep):
             self._settle(self.current.step)
         self._pending = _LayersStep(name, _snapshot_layers(self.doc), self.doc.active)
-        self._pending.doc_before = (self.doc.space, self.doc.background)
+        self._pending.doc_before = (self.doc.space, self.doc.background, self.doc.width, self.doc.height)
 
     def layers_changed(self) -> None:
         st, self._pending = self._pending, None
         if st is None:
             return
         st.after, st.active_after = _snapshot_layers(self.doc), self.doc.active
-        st.doc_after = (self.doc.space, self.doc.background)
+        st.doc_after = (self.doc.space, self.doc.background, self.doc.width, self.doc.height)
         self._push(st)
 
     # ---- undo / redo / jump
@@ -237,8 +237,11 @@ class UndoStack:
             layers = st.before if back else st.after
             self.doc.layers = _snapshot_layers(Document(layers=layers))
             state = getattr(st, "doc_before" if back else "doc_after", None)
-            if state is not None:                              # the working space and paper go back too
-                self.doc.space, self.doc.background = state
+            if state is not None:                              # the working space, paper and size go back too
+                self.doc.space, self.doc.background = state[0], state[1]
+                if len(state) >= 4 and (self.doc.width, self.doc.height) != (state[2], state[3]):
+                    self.doc.width, self.doc.height = state[2], state[3]
+                    self.doc.selection = None                  # it had the other size
             self.doc.active = min(st.active_before if back else st.active_after, len(self.doc.layers) - 1)
 
     def _push(self, st) -> None:

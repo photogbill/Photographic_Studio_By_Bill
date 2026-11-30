@@ -89,6 +89,7 @@ QToolButton::menu-button:hover {{ background: #0c2230; }}
 QToolButton::menu-arrow {{ width: 8px; height: 8px; }}
 QFrame#topbar QPushButton, QFrame#topbar QToolButton {{ padding: 7px 9px; }}
 QFrame#topbar QToolButton[popupMode="1"] {{ padding-right: 24px; }}
+QWidget#toolbar QToolButton {{ padding: 6px 9px; }}
 QMenu {{ background: {PANEL2}; border: 1px solid {LINE}; padding: 4px; }}
 QMenu::item {{ padding: 6px 18px; border-radius: 6px; }}
 QMenu::item:selected {{ background: #12324a; }}

@@ -1,5 +1,20 @@
 # Build progress
 
+## Paint, first painter's test and audit (2026-11-29, chat session with Bill)
+
+Bill's friend tried Paint 0.1.20 on Linux with her pen and reported: the window will not stay full screen, panels
+that do not fold, resize or scroll, brushes that are hard, laggy and alike, imports without texture, too much text.
+The Paint code was read through and the pack counted; findings, causes and the order of work are in
+`BUILD_PLAN_PAINT.md` section A. Bill: narrow Paint down (one or two brushes of each kind). Nothing built in this
+session. Next: A-1 (the bar on FlexBar, folding sidebar, latency meter, New painting with a free size).
+
+Later the same night, built: the pressure bar on the canvas, Pen setup (measure the hand, sensitivity), the starter
+set of 24 brushes with the full pack behind a switch, and the fixes for her report: partial and per-frame
+redrawing, the bar that cannot widen the window, the folding sidebar, the resizable panel, pen sliders, the fixed
+colour picker, New painting of any size, Hints off by default, the delay meter. Paint's page tests (29) and engine
+tests (51) pass offscreen on Linux. What is left of section A is listed in the plan's last Status note. Not tried
+with a real pen.
+
 ## Paint, layer groups, the rest of P1 and P2 begun (2026-11-24 night, chat session with Bill)
 
 `BUILD_PLAN_PAINT.md` Status (2026-11-24 entries) says what is built and what is not. Layer groups (tree in a flat

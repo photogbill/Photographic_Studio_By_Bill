@@ -15,6 +15,24 @@ CATEGORIES = ["Pencil and graphite", "Ink and pens", "Markers", "Oil and acrylic
 LIN = Curve()
 SOFT = Curve.preset("Soft")
 
+# The starter set (Bill, 2026-11-29: "one or two of each type, not 5 or 6 that feel the same"): what the brush list
+# shows at first. The rest of the pack is hidden, not deleted: "Show the full pack" in the Brush tab brings it back,
+# and Find a brush searches all of it. Not yet tuned with a painter's pen (BUILD_PLAN_PAINT A.2, A-3).
+STARTER = ("Pencil (HB)", "Pencil (6B)", "Dip pen (G nib)", "Fineliner", "Alcohol marker (chisel)", "Round brush",
+           "Soft round", "Oil bristle (loaded)", "Soft airbrush", "Wet wash (flows and dries)",
+           "Wet round (flows and dries)", "Gouache (pigment)", "Vine charcoal", "Soft pastel", "Chalk",
+           "Smudge (smear)", "Blender (dull)", "Spray", "Leaves (colour jitter)", "Sumi brush", "Eraser (hard)",
+           "Eraser (soft)", "Shape fill", "Clone")
+_names: set = set()
+
+
+def is_extra(name: str) -> bool:
+    """True for a built-in brush outside the starter set (hidden until the full pack is asked for). Brushes that
+    are not built in (imported, MyPaint, the painter's own) are never extra."""
+    if not _names:
+        _names.update(b.name for b in pack())
+    return name in _names and name not in STARTER
+
 
 def _dyn(size=None, opacity=None, flow=None):
     return {"size": {} if size is None else {"pressure": size}, "opacity": {} if opacity is None else
@@ -402,6 +420,10 @@ def pack() -> list:
         b.tags = _CORE_TAGS.get(b.name, b.tags or "Tools")
     out = core + _pencils() + _inks() + _markers() + _oils() + _water() + _dry() + _air() + _blend() + _fx() + \
         _asian() + _natural() + _erasers_tools()
+    # added last so the brushes before it keep their places in the list
+    out.append(B("Soft round", "Oil and acrylic", "soft shading and blending tone: the edge fades out and a light "
+                 "touch lays a faint tone, a firm one a full one", "crisp edges and line work", size=40,
+                 hardness=0.15, opacity=1.0, flow=0.6, spacing=0.06, dynamics=_dyn(None, LIN, None)))
     seen, uniq = set(), []
     for b in out:
         if b.name not in seen:

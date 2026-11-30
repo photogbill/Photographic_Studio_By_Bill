@@ -346,6 +346,7 @@ class Stroke:
         self.last_t = None
         self.dabs = 0
         self._dirty = None
+        self._thin = None                # thin lines drawn as one shape per piece (decided at the first piece)
         # smudge: where the paint is read (``sample(x0, y0, w, h)`` -> premultiplied RGBA; default: this layer) and
         # what the brush carries (one colour for "dull", a patch of pixels for "smear")
         self.sample = sample if (sample is not None and brush.smudge_all) else layer.read
@@ -423,6 +424,9 @@ class Stroke:
         length = (math.hypot(p1.x - p0.x, p1.y - p0.y) + math.hypot(p2.x - p1.x, p2.y - p1.y))
         if length < 1e-6:
             return
+        if self._thin_ok():
+            self._thin_curve(p0, p1, p2, length)
+            return
         steps = max(2, int(length * 2))
         prev = p0
         acc = self.left                  # distance since the last dab
@@ -441,6 +445,102 @@ class Stroke:
                 self._dab(_lerp(prev, cur, f))
             prev = cur
         self.left = acc
+
+    # ---- thin lines as one shape
+    THIN_MAX = 16.0                      # px: pencils, pens and liners
+
+    def _thin_ok(self) -> bool:
+        """A small, plain round brush in wash mode (a pencil, a pen, a liner) lays a dozen overlapping dabs per
+        pen report, each a separate trip through Python: the slowest brushes per stroke were the smallest. Such a
+        stroke is the same thing as one shape: at every pixel, the strongest of (edge coverage x opacity) along the
+        line. So each piece of the curve is drawn in one pass, with exact (not quarter-pixel) positions. Anything
+        that makes dabs differ from one another keeps the dab path: picture tips, grain, a second tip, scatter,
+        jitter, random inputs, wide spacing, low or changing flow, thick paint."""
+        if self._thin is None:
+            b = self.b
+            dyn = b.dynamics or {}
+            self._thin = bool(
+                b.mode == "wash" and b.size <= self.THIN_MAX and b.tip is None and not b.tips
+                and b.roundness >= 0.999 and not b.scatter and int(b.count) <= 1 and not b.dual
+                and not (b.grain and b.grain_strength > 0) and not (b.jitter_h or b.jitter_s or b.jitter_v)
+                and b.impasto <= 0 and not self.layer.height and b.spacing <= 0.2 and b.flow >= 0.5
+                and not dyn.get("flow") and all(name != "random" for tgt in dyn.values() for name in tgt))
+        return self._thin
+
+    def _thin_curve(self, p0: Sample, p1: Sample, p2: Sample, length: float):
+        n = max(2, int(length * 2))
+        t = np.linspace(0.0, 1.0, n + 1)
+        a, bq, c = (1 - t) ** 2, 2 * t * (1 - t), t * t
+
+        def along(name):
+            return a * getattr(p0, name) + bq * getattr(p1, name) + c * getattr(p2, name)
+        x, y = along("x"), along("y")
+        seg = np.hypot(np.diff(x), np.diff(y))
+        dist = self.travel + np.concatenate([[0.0], np.cumsum(seg)])
+        b = self.b
+        inp = {"pressure": along("pressure"), "speed": np.minimum(1.0, along("speed") / 3000.0),
+               "tilt": np.minimum(1.0, np.hypot(along("tilt_x"), along("tilt_y")) / 60.0),
+               "fade": np.minimum(1.0, dist / max(1.0, b.fade_length))}
+        size = b.size * (b.min_size + (1 - b.min_size) * (self._value("size", 1.0, inp) * np.ones_like(t)))
+        op = np.minimum(1.0, self._value("opacity", b.opacity, inp) * np.ones_like(t))
+        r = (size / 2).astype(np.float32)
+        op = np.where(size >= 0.3, op, 0.0).astype(np.float32)
+        h = min(max(b.hardness, 0.0), 1.0)
+        step = 24                                            # points per pass: keeps the working array small
+        for i in range(0, len(t), step):
+            j = min(len(t), i + step + 1)                    # one point shared, so the passes join
+            xs, ys, rs, os_ = x[i:j], y[i:j], r[i:j], op[i:j]
+            x0 = int(math.floor(float((xs - rs).min()) - 2))
+            y0 = int(math.floor(float((ys - rs).min()) - 2))
+            x1 = int(math.ceil(float((xs + rs).max()) + 2))
+            y1 = int(math.ceil(float((ys + rs).max()) + 2))
+            gx = (np.arange(x0, x1, dtype=np.float32) + 0.5)[None, None, :] - xs.astype(np.float32)[:, None, None]
+            gy = (np.arange(y0, y1, dtype=np.float32) + 0.5)[None, :, None] - ys.astype(np.float32)[:, None, None]
+            d = np.sqrt(gx * gx + gy * gy)
+            rr = rs[:, None, None]
+            if h >= 1:
+                m = np.clip(rr + 0.5 - d, 0, 1)
+            else:
+                u = np.clip((d / np.maximum(rr, 1e-6) - h) / (1 - h), 0, 1)
+                m = (1 - u * u * (3 - 2 * u)) * np.clip(rr + 0.5 - d, 0, 1)
+            self._stamp_max((m * os_[:, None, None]).max(0), x0, y0)
+        self.travel = float(dist[-1])
+        self.dabs += n
+
+    def _stamp_max(self, m: np.ndarray, x0: int, y0: int):
+        """A shape into the stroke (wash): each pixel keeps the strongest alpha the stroke has reached there."""
+        h, w = m.shape
+        lay = self.layer
+        for ty in range(y0 // TILE, (y0 + h - 1) // TILE + 1):
+            for tx in range(x0 // TILE, (x0 + w - 1) // TILE + 1):
+                key = (tx, ty)
+                ox, oy = tx * TILE, ty * TILE
+                ax0, ay0 = max(x0, ox), max(y0, oy)
+                ax1, ay1 = min(x0 + w, ox + TILE), min(y0 + h, oy + TILE)
+                mm = self._clipped(m[ay0 - y0:ay1 - y0, ax0 - x0:ax1 - x0], ax0, ay0)
+                nz = mm > 0
+                if not nz.any():
+                    continue
+                tile = lay.tiles.get(key)
+                if tile is None and (self.eraser or lay.alpha_lock):
+                    continue
+                if key not in self.orig:
+                    if self.undo is not None:
+                        self.undo.touch(lay, key)
+                    self.orig[key] = None if tile is None else tile.copy()
+                if tile is None:
+                    tile = lay.tile(key, True)
+                sl = (slice(ay0 - oy, ay1 - oy), slice(ax0 - ox, ax1 - ox))
+                S = self.mask.get(key)
+                if S is None:
+                    S = self.mask[key] = np.zeros((TILE, TILE, 1), np.float32)
+                s = S[sl]
+                np.maximum(s, mm[..., None], out=s)
+                base = self.orig[key]
+                base = np.zeros((ay1 - ay0, ax1 - ax0, 4), np.float32) if base is None else base[sl]
+                region = tile[sl]
+                region[nz] = self._apply(base[nz], s[nz])
+                self._grow(ax0, ay0, ax1, ay1)
 
     # ---- one dab
     def _dab(self, s: Sample):

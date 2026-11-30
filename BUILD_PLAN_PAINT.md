@@ -389,8 +389,192 @@ hype was in the promises ("zero latency", "120 FPS"). Verdicts, so nobody checks
 
 ---
 
+## A. Audit after the first painter's test (2026-11-29): narrow it down
+
+Bill, 2026-11-29: "Our first attempt was a shotgun blast, now we narrow it down into something more focused,
+disciplined, and user friendly." And: "optimize brushes, one or two of each type, not 5 or 6 that feel the same."
+**Section A is the next build and comes before the rest of P7-P10.** Nothing new is added to Paint until her
+pen feels right and the window fits her screen.
+
+Her report (0.1.20, Linux, KDE, 1920 x 1080, pen): the left panel does not retract; the window keeps dropping out
+of full screen and the bar's buttons are unreadable; the right panel is cut off, cannot be resized and does not
+scroll with the wheel; none of the brushes has opacity sensitivity, all are hard, laggy, and thirty of them feel
+the same; imported brushes keep only their shape; no canvas size by hand; the colour wheel shrinks when clicked;
+too much text; the sliders are too small a target for a pen. She paints in Krita with the canvas in the middle,
+colour and brush presets on the left, layers on the right and the brush's size / opacity along the top.
+
+The code was read through on 2026-11-29 (no window run, no pen: PySide6 is not in the checking shell). What is
+**measured** and what is **read from the code** is said for each point; nothing here is confirmed on her PC.
+
+### A.1 Why it lags (read from the code; the engine measured)
+
+Measured 2026-11-29, 2 cores, `bench.run`, pen at 233 reports/s: 8 px wash median 2.5 ms, p95 3.8 ms per pen
+event; 30 px 1.4 / 2.6; 60 px 1.2 / 2.1; 60 px build-up 0.9 / 1.5. So **the brush maths is not the main cause**.
+The causes are around it:
+
+1. **The speed gate asked the wrong question.** It passes at 16 ms per pen event (one screen frame), but her pen
+   sends an event every 4.3 ms. Anything over 4.3 ms per event falls further behind the pen for as long as the
+   stroke lasts. And `bench.py` times the dabs and `Document.composite` only: not the screen conversion, not Qt
+   drawing the canvas, not the panel updates below. The gate has never measured what she feels.
+2. **Every pen event repaints the whole canvas widget.** `PaintCanvas.refresh()` ends in `self.update()` with no
+   rectangle, and `paintEvent` draws the whole painting scaled with smooth filtering (`SmoothPixmapTransform`
+   whenever zoom is under 200 %). Zoomed out on a 3000 x 2000 painting that is six million pixels resampled on the
+   CPU per repaint. Fix: `update(rect)` with the changed rectangle mapped to the screen; keep ready-made half,
+   quarter and eighth size copies of the display picture and draw from the nearest one (only the changed
+   rectangle of each is refreshed).
+3. **Work is done per pen event instead of per frame.** `tabletEvent` paints the dabs, composites and converts
+   for the screen inside the event. Fix: the event only queues the sample; one timer tick per screen frame takes
+   every queued sample, paints them, composites the union rectangle once and repaints once. No event is dropped
+   (rule 0.4.1 stays), the screen work is done 60 times a second instead of 233.
+4. **Hovering repaints everything too.** `TabletMove` and `mouseMoveEvent` without a stroke call `self.update()`
+   to move the brush outline: a full smooth repaint 233 times a second while the pen only hovers. Fix: repaint the
+   old and new outline rectangles only.
+5. **The Tablet check runs during every stroke, even when its tab is hidden.** `sample_seen` goes to
+   `TabletCheck.seen`, which sets two labels (one rich text, laid out again each time) and a graph, plus
+   `curve_box.update()`, per pen event. Fix: gather the numbers always, draw them at most 20 times a second and
+   only while the tab is showing.
+6. **Small brushes are the slowest per event.** The spacing floor is 0.5 px, so a fast 8 px pencil lays about 15
+   dabs per event, each a separate trip through Python (`_curve` -> `dab_size` -> `_inputs` -> `_dab` -> `_stamp`,
+   0.18 ms a dab). Fix for hard round tips under about 12 px (pencils, pens, liners): draw each piece of the curve
+   as one shape (distance to the curve, width and opacity varying along it) instead of a row of dabs: one NumPy
+   pass per event. Bigger and textured brushes keep dabs, with the per-dab inputs worked out for the whole event
+   at once.
+7. **Pen-up does panel work**: `_changed` rebuilds the History list, the recent-colour buttons and writes the
+   settings after every stroke. Put it on a short timer so quick hatching is not held up between strokes.
+8. Smaller: `dry_tick` runs 25 times a second with no watercolour on the painting (start the timer with the first
+   wet stroke); the managed-screen path in `_to_screen` divides and multiplies by alpha for the whole rectangle
+   (fine once it runs per frame).
+
+**First thing to build: a latency meter**, so this stops being read from code. In the Tablet check: how old each
+pen event is when its paint reaches the screen (event timestamp to end of `paintEvent`), the worst in the last
+stroke, and how many events were waiting. Shown in ms, cyan (measured). The new gate: **95 % of pen events on
+screen within 20 ms of leaving the pen and never more than 2 frames of queue, at 8, 30 and 100 px, on a
+3000 x 2000 painting zoomed to fit, on her PC.** `bench.py` gains the screen conversion and the frame batching so
+the gate can also be checked without a window.
+
+If the meter still fails on her PC after 2 to 7: the GPU canvas (QOpenGLWidget showing the tiles as textures) is
+next, moved up from P9. Numba / a C kernel stays Bill's call as before.
+
+### A.2 Why the brushes feel hard and all alike (measured on the pack)
+
+Counted from `pack.pack()` on 2026-11-29, 135 brushes: **only 39 change opacity with pressure and 20 change
+flow** (59 either); 89 change size; 18 do nothing with pressure; **90 have hardness 0.7 or more**, 19 are soft
+(0.3 or less); **none uses a picture tip** (45 use a paper grain, all five grains procedural); 84 of 135 are the
+same "wash" mode. Nine pencils differ only in size and opacity, four technical pens only in width. Her words
+fit the pack exactly: it was written by eye in one night and never tuned with a pen (its own header says so).
+
+Whether her pen's pressure reaches Paint at all is **not known**: ask her to open the Tablet check tab and
+press lightly, then hard, and say what it reports (or send a picture of it). If it says no pressure, that is a
+separate fault and comes first.
+
+Decision (Bill, 2026-11-29): **a starter set of one or two brushes per kind**, each plainly different from the
+next, tuned with her. The full pack is not thrown away: it sits behind "Show the full pack" (off), so the Brush
+Atlas (0.8) keeps growing without crowding the list. Proposed starter set, about 24:
+
+- Pencil: one HB-like (size and opacity by pressure, fine grain), one soft 6B side-shading.
+- Ink: one pressure pen (G nib), one even liner.
+- Marker: one chisel (build-up).
+- Paint: one round opaque (size + flow by pressure), one flat bristle, one soft round (hardness 0.2, opacity
+  by pressure: the "soft brush" every painter reaches for first, missing from the top of the list today).
+- Airbrush: one.
+- Watercolour: one wash, one detail. Gouache (pigment): one.
+- Dry media: one charcoal, one soft pastel, one chalk.
+- Blend: one smudge, one blender.
+- Texture: one spray, one leaves, one sponge **with a real picture tip**.
+- East Asian ink: one.
+- Erasers: hard, soft. Tools: shape, clone.
+
+Rules for the starter set: every brush differs from every other in at least two of (tip or edge, what pressure
+does, mode, texture); every paint and dry-media brush answers pressure in opacity or flow, not size alone; a
+set of real scanned tips and grains (our own scans or CC0, listed in THIRD_PARTY.md) so texture is real, not
+only procedural noise. Each one is tried by her before it is called done. The opening brush is the soft round.
+
+The brush list itself: **a grid of stroke thumbnails** (`brushfile` already paints a preview stroke; cache one
+per brush beside the app), name under each, the "best for / weak at" text as the tooltip. A row of favourites
+and the last few brushes used on top.
+
+Imports (her "textures did not import"): by design today, and the tooltip says so, but it reads as broken.
+`imports.py` takes tips only: Photoshop .abr `samp` tips with no dynamics and no `patt` textures; Krita .kpp
+size / opacity / flow flags without the sensor curves, the texture pattern or masked brushes, and a .kpp names
+its tip file rather than carrying it, so a preset alone often arrives with a round tip. To do: .abr `desc`
+section (spacing, size / opacity / flow by pressure, scatter, dual brush) and `patt` patterns as grains; .kpp
+sensor curves and texture, tips looked up in a Krita **bundle** (.bundle is a zip: read whole bundles, which is
+how Krita brushes are shared); after an import, say per brush what came across and what did not. Test on real
+files from her (none have been tried: all import tests so far are synthetic).
+
+### A.3 The window (read from the code)
+
+1. **Dropping out of full screen: a fault already fixed once in Develop.** `app/main.py: FlexBar` exists because
+   "on Linux a maximized or full-screen window whose minimum width grows past the screen is dropped back to a
+   normal window" (0.1.3). Paint's bar (`page._toolbar`) is a plain row of 16 text buttons (padded 14 px each
+   side: it is not `QFrame#topbar`, so it gets the wide padding), a checkbox, a box and two labels whose text
+   changes: the zoom text grows with "rotated, mirrored" and the title gains "● " when the painting changes. With
+   the 240 px sidebar and the 330 px panel the row is at its minimum on her 1920 screen (her picture shows the
+   buttons squeezed to "S...e"), and every zoom or first stroke can change that minimum and drop the window again
+   (the sum was not measured here: no window in the checking shell). Fix: icons with tooltips for
+   the tools and view buttons, file actions in one File menu button, the bar built on `FlexBar` (or a scroll-free
+   overflow), the two labels given fixed-width elided boxes (`ElideLabel`). A test: the Paint page's minimum
+   width stays under 1280 whatever the title and zoom text say.
+2. **The left sidebar cannot be folded**: `MainWindow` gives it `setFixedWidth(240)`, and Tab
+   (`toggle_canvas_only`) hides Paint's own bar and panel but not the Studio sidebar. Fix: the sidebar folds to
+   an icon strip (about 48 px) with a button and a key, for every workspace; in Paint it starts folded; Tab hides
+   it too. `--paint` opens folded. (This is the "selector" Bill meant: Paint opens as a painter's window.)
+3. **The right panel is one fixed 330 px column of ten tabs** (`self.side.setFixedWidth(330)`), each a long
+   scroll. It cannot be resized by design; text wider than 330 px is cut (the import button's label, the form
+   rows). Fix, the real one: **docks**. The Paint page becomes a `QMainWindow` inside the Studio with
+   `QDockWidget` panels that can be dragged to either side, resized, folded, floated, and remembered
+   (`saveState`), with two ready layouts: "Painter" (hers: colour and brush grid left, layers right, tool
+   options along the top) and "Compact" (one side, for small screens). Panels are short enough not to scroll:
+   Brush tab's contents split into Brushes (grid), Tool options (top bar: size, opacity, flow, hardness,
+   smoothing), and Brush settings (the rest, opened when wanted). History, Keys, Tablet check, Reference and
+   Aids open from a Window menu instead of living as tabs.
+4. **Wheel on the panel**: not explained by reading. `_WheelGuard` scrolls the panel when the wheel is over an
+   unfocused slider or box, but (a) the brush list takes the wheel for itself over its 230 px; (b) the guard
+   rounds small steps to nothing and still swallows them, which loses the fine steps high-resolution wheels and
+   touchpads send on Linux; (c) a pen has no wheel, so with a pen the only way is the thin scroll bar. Fix: add
+   up fractions in the guard; pen and touch drag-scroll on panels (`QScroller`); and 3 above so panels need no
+   scrolling. Ask her where the pointer was.
+5. **Sliders**: plain `QSlider` with a 14 px handle and a 4 px groove (`theme.py`). Fix: one Paint slider widget
+   as Krita's and Photoshop's: a bar 26 px high with its name and number inside it, press anywhere and it jumps
+   there and follows, drag sideways anywhere, Shift for fine steps, double-click to type a number, non-linear
+   for Size (half the bar is 1 to 100 px). Used for size, opacity, flow, hardness, spacing and every layer
+   slider. Also on the canvas: Shift + drag changes the size, as in Krita.
+6. **The colour wheel shrinking**: the picker has only a minimum size (220) in a column whose labels appear and
+   grow when a colour is picked (`gamut_lbl`, the recent-colours row filling on the first stroke, harmonies), so
+   the layout hands it less room. Fix: a fixed square that follows the dock's width, the changing labels given
+   reserved height. Also draw the picker handles larger for a pen.
+7. **No canvas size by hand**: `new()` asks two list questions in a row (six fixed sizes, then the colour space
+   with a "best for" sentence per line). Fix: one New painting box: width, height, unit (px, mm, in), dpi,
+   presets, portrait / landscape, paper colour or see-through; colour space under "More" (sRGB unless changed).
+   Layer > canvas size and image size (crop / resample) do not exist yet either: add both.
+8. **Too much text**: about 30 always-on notes in the panels (`_note(`), from rule 0.4.3. **Change of rule for
+   Paint: "best for / weak at" lives in tooltips and in a Hints switch (Help menu, off by default in the Painter
+   layout, on in Compact)**; the status line shows one line for the tool in hand. Rule 23.1 is kept (every method
+   still says it), it just stops being read aloud. Bill to confirm.
+9. Smaller things seen on the way: the brush outline shows the full size, not the size at the present pressure
+   (fine, as Krita); no on-canvas colour history ring on the pop-up palette; the pop-up palette is the place for
+   her ten favourite brushes.
+
+### A.4 Order (each step ends with her trying it)
+
+- **A-1 Fits and measures** (one session): bar on FlexBar with icons and fixed labels; sidebar folds; Tab hides
+  everything; the latency meter; Tablet check throttled; New painting box with free size. Sent to her with three
+  questions: does it stay full screen, what does the Tablet check say about pressure, what does the meter read.
+- **A-2 Keeps up with the pen**: per-frame batching, `update(rect)`, reduced-size display copies, hover
+  outline, pen-up work on a timer, thin-line shapes. Gate from A.1 on her PC.
+- **A-3 Starter brushes**: the set above, real tips and grains, the thumbnail grid, favourites; the full pack
+  behind a switch. She tries each.
+- **A-4 Painter's layout**: docks, the two layouts, the Paint slider, the picker fix, Hints switch.
+- **A-5 Imports that carry texture**: .abr `desc` / `patt`, Krita bundles, the per-brush report; on her files.
+- Then back to the Order below.
+
+Honest scope: Krita is free, runs on her PC and has twenty years in it. Section A does not beat it; it makes
+Paint usable. What can be ours and not Krita's stays as planned: pigment mixing, the watercolour and bristle
+models (P3) and the photo side (P10).
+
 ## Order (M)
 
+**First: section A (2026-11-29).** Then:
 P0 → P1 → P2 (smudge, pigment, MyPaint first) → P3 → P4 → P5 → P6 → P10 → P7 → P8 → P9. P0 and P1 are the
 first one or two sessions; each later part is one to three sessions. Every session: tests, a `NEXT_UPDATE.md`
 line for each part, a Status note here.
@@ -586,3 +770,70 @@ line for each part, a Status note here.
 - **Not built yet (older list):** history kept on disk (P1); from P2: filter and deform engines, brush bundles, the brushwork meter
   to tune the pack; a native C pigment kernel (**Bill, 2026-11-24 01:38: leave pigment mixing as it is for now, write
   the C code later down the line**; Numba not used). Next: P4 (editing, selecting and transforming).
+- **2026-11-29, first painter's test and audit** (Bill's friend, 0.1.20 on Linux): her report and what the code and a
+  pack count show are in **section A**; Bill: narrow it down, one or two brushes of each kind. Nothing built in this
+  session: A-1 (fits the screen, latency meter) is next. Measured here: the engine alone takes 1-4 ms per pen event
+  on 2 cores, so the lag is in how the window is repainted (A.1), read from the code and not yet measured on a screen.
+- **2026-11-29, 22:50 (Bill: a pressure indicator so anyone can tell pressure makes the trip):** the pressure bar
+  on the canvas (`tablet.PressureWatch`, no Qt; `tabletcheck.PressureMeter`, bottom-left of the canvas, lets pen and
+  mouse through, at most 30 redraws a second; cyan with a percentage and the stroke's hardest press, amber when the
+  pen is seen but every press has the same value, grey for a mouse or nothing yet; a switch in the Tablet check tab,
+  setting `paint_pressure_bar`). Tests written (engine 1, page 1); the engine one run and passes; **the page test and
+  the window were not run** (no PySide6 in the checking shell): Bill to run and to try with a pen.
+- **2026-11-29, 22:52 (Bill: hide the other brushes instead of deleting them; use the pressure reading to calibrate
+  the pen in a setup menu, with the difference shown):** **the starter set** (`pack.STARTER`, 24 names, `is_extra`;
+  the Brush tab's "Show the full pack" switch, setting `paint_full_pack`, off; Find a brush searches the whole pack;
+  the painter's own, imported and MyPaint brushes always show; a new Soft round, opacity by pressure, added at the
+  end of the pack so list places do not move). The 24 are picked from the existing pack and **not yet tuned** (A-3
+  still stands, as does a real picture-tip sponge). **Pen setup** (`curves.pressure_range`, `curves.calibrated`;
+  `tabletcheck.PenSetup`, opened from the Brush tab and the Tablet check tab): Measure my hand (5th and 98th
+  percentile of a few light and hard strokes), Sensitivity firmer to softer, the test strokes redrawn with every
+  change, bars for what the pen sends and what Paint uses, the curve still editable by hand; kept as
+  `paint_pen_cal` and the existing `paint_pen_curve`. Tests written (engine 2, page 2); the engine ones run and
+  pass; **the page tests and the window were not run** (no PySide6 in the checking shell).
+- **2026-11-29, 22:56 (Bill: "fix all of what bothered her, especially the redrawing"):** built and **run in a
+  window offscreen** this time (PySide6 6.12 put in /tmp of the checking shell): tests/test_paint_page.py 29 pass,
+  tests/test_paint_engine.py 51 pass (the TIFF export test left out: no tifffile in that shell).
+  **Redrawing (A.1 2-5, 7):** `PaintCanvas.refresh(rect)` updates only that rectangle on the screen and
+  `paintEvent` draws only the part of the picture under the redrawn area; pen samples between two frames are
+  queued and painted together (`_enqueue`, `_flush`, 8 ms timer; none dropped; press and release flush first); the
+  brush outline redraws only its old and new place (`_move_cursor`); the Tablet check gathers always but draws at
+  most 20 times a second and only when in view; pen-up panel work waits 250 ms (`_changed_panels`). **Measured**
+  (offscreen, 2 cores, 3000 x 2000 at zoom 0.44): a full repaint 19.7 ms, which used to happen for every pen
+  report; an 80 x 80 px partial repaint 0.25 ms; partial and full redraws differ by at most 1/255. The latency
+  meter is in the Tablet check (`canvas.latency`: sample arriving to drawn; not the tablet, system or monitor).
+  **Found on the way and fixed:** drags of selections, gradients, transform handles and liquify were only fed while
+  a brush stroke was open, so with a real mouse or pen they did not follow (the tests fed `_feed` directly);
+  now any press-to-release drag is fed (`_down`). A test used `gmask_cb` for the mask checkbox (`mask_cb`); the
+  workspace count in test_app was 13 (14 with Paint).
+  **Window (A.3 1, 2, 5, 6, 7, 8 and part of 3 and 4):** the bar is `widgets.ToolRow` (placed by hand, least width
+  200 whatever the buttons and labels say, overflow into "⋯", fixed-width zoom and title labels, compact buttons);
+  the Studio sidebar folds to icons (`MainWindow.set_sidebar_folded`, F9, button at its foot, remembered; folded on
+  entering Paint and restored on leaving; Tab hides it: `hide_sidebar`); the panel is in a splitter (270 px least,
+  width remembered) instead of a fixed 330; `widgets.PenSlider` for every Paint slider, numbers in the labels;
+  the picker stack has a fixed height; `new()` takes any size up to 12000 px through one box (`_new_box`);
+  Hints (`set_hints`, off by default, the notes that say what is stay shown, mode notes also as tooltips);
+  the wheel guard carries fractions of a step.
+  **Not done yet from section A:** thin-line shapes for small brushes (A.1 6); reduced-size copies for full
+  repaints (pan and zoom still redraw everything, about 20 ms); docks and the two layouts (the panel is still ten
+  tabs); pen drag-scroll and the brush list taking the wheel; a non-linear Size slider and Shift-drag size; brush
+  thumbnails and the tuned starter set; imports with texture; canvas size / image size of an open painting.
+  Nothing has been tried with a real pen or on her PC.
+- **2026-11-29, 23:21 (Bill: "fix the still not done list"):** built and run offscreen (page tests 32, engine tests
+  53 pass; TIFF export test left out as before). **Thin lines (A.1 6):** `Stroke._thin_ok` / `_thin_curve` /
+  `_stamp_max` in `brush.py`: plain round wash brushes up to 16 px (no picture tip, grain, second tip, scatter,
+  jitter, random input, thick paint; spacing up to 0.2, flow 0.5 or more and not changing) draw each piece of the
+  curve as one shape, the strongest of (edge coverage x opacity) along it, in passes of 24 points. Measured, 2 cores:
+  8 px wash 2.5 -> 0.25 ms per pen event; whole strokes 3 to 7 times faster. **The look changes a little:** the
+  line is now the true anti-aliased width (a 6 px liner measures 6.0 px); the dab path saturated its soft edge, so
+  the same brushes were 4 to 16 % heavier before. To be judged by a painter. **Pan and zoom:** drawn unfiltered while
+  the view moves, filtered once 140 ms after it stops (`_view_moved`). **Two-sided layout:** `set_layout("painter" |
+  "one")`, a second tab panel `left` in the splitter (Colour, Brush), `show_tab(name)`, "Two sides" on the bar,
+  widths remembered; not free docks (no floating, no dragging a tab to the other side). **Brush pictures:**
+  `brush_thumb`, painted by `brushfile.preview` one per timer tick for the brushes in view, kept as PNG in
+  `paint/brush_thumbs` beside the app, painted again when a brush is edited. **Size of an open painting:**
+  `engine/paint/resize.py` (`canvas_size` with an anchor, `image_size`; paint, thickness, masks, gradients, file
+  layers), the undo step now keeps width and height, `PaintCanvas.resized`, the Size box. **Shift + drag** sets the
+  brush size. **Still not done, and why:** imports that carry texture and settings (no real .abr / .kpp / bundle
+  file has ever been tried: it needs her files, not another blind reader); the starter set tuned (needs her pen);
+  a non-linear Size slider; pen drag-scroll in the panels; free docks.

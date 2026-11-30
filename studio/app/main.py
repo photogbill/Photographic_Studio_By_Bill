@@ -7806,13 +7806,19 @@ class MainWindow(QMainWindow):
         side.setFixedWidth(240)
         sv = QVBoxLayout(side)
         sv.setContentsMargins(0, 0, 0, 12)
-        sv.addWidget(label("Photographic Studio", "brand"))
-        sv.addWidget(label("By Bill  ·  free raw studio", "brandsub"))
+        self._brand = [label("Photographic Studio", "brand"), label("By Bill  ·  free raw studio", "brandsub")]
+        for lb in self._brand:
+            sv.addWidget(lb)
         self.nav = QListWidget()
         self.nav.setObjectName("nav")
+        self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         for icon, name in NAV:
-            QListWidgetItem(f"{icon}    {name}", self.nav)
+            it = QListWidgetItem(f"{icon}    {name}", self.nav)
+            it.setToolTip(name)
         sv.addWidget(self.nav, 1)
+        self.side_frame = side
+        self.sidebar_folded = False
+        self._fold_before_paint = None
         self.upd_card = QFrame()                       # updates: asked once, then shown only when there is news
         self.upd_card.setObjectName("card")
         self.upd_card.setStyleSheet(f"QFrame#card {{ border: 1px solid {T.alpha(T.AMBER, 0.5)}; }}")
@@ -7832,9 +7838,19 @@ class MainWindow(QMainWindow):
         sv.addWidget(wrap)
         self.upd_card.hide()
         self.upd_kind, self.upd_rel, self.upd_msi = "folder", None, None
+        self._upd_wrap = wrap
         self.jobs = label("", "dim")
         self.jobs.setContentsMargins(18, 0, 18, 0)
         sv.addWidget(self.jobs)
+        self.fold_b = QToolButton()
+        self.fold_b.setText("«")
+        self.fold_b.setToolTip("Fold the sidebar to a strip of icons, for more room (F9). Press again to open it.")
+        self.fold_b.clicked.connect(lambda: self.set_sidebar_folded(not self.sidebar_folded))
+        fold_row = QHBoxLayout()
+        fold_row.setContentsMargins(8, 4, 8, 0)
+        fold_row.addWidget(self.fold_b)
+        fold_row.addStretch(1)
+        sv.addLayout(fold_row)
         h.addWidget(side)
         self.stack = QStackedWidget()
         self.library = LibraryPage(self.settings)
@@ -7883,6 +7899,9 @@ class MainWindow(QMainWindow):
         h.addWidget(self.stack, 1)
         self.setCentralWidget(root)
         QShortcut(QKeySequence("F11"), self, activated=self.toggle_full_screen)
+        QShortcut(QKeySequence("F9"), self, activated=lambda: self.set_sidebar_folded(not self.sidebar_folded))
+        if self.settings.get("sidebar_folded", False):
+            self.set_sidebar_folded(True, remember=False)
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
         self.nav.currentRowChanged.connect(self._nav_changed)
         self.nav.setCurrentRow(0)
@@ -8077,8 +8096,37 @@ class MainWindow(QMainWindow):
             msg += f" Could not write: {', '.join(bad[:5])}{'...' if len(bad) > 5 else ''} (read-only drive?)."
         self.statusBar().showMessage(msg, 10000)
 
+    SIDE_OPEN, SIDE_FOLDED = 240, 56
+
+    def set_sidebar_folded(self, on: bool, remember: bool = True):
+        """The sidebar as a strip of icons (folded) or with its names. A painter needs the room (a painter's
+        report, 2026-11-29); it works in every workspace. ``remember`` keeps the choice for the next start."""
+        self.sidebar_folded = bool(on)
+        self.side_frame.setFixedWidth(self.SIDE_FOLDED if on else self.SIDE_OPEN)
+        for lb in self._brand:
+            lb.setVisible(not on)
+        self._upd_wrap.setVisible(not on)
+        self.jobs.setVisible(not on)
+        for i, (icon, name) in enumerate(NAV):
+            self.nav.item(i).setText(icon if on else f"{icon}    {name}")
+        self.fold_b.setText("»" if on else "«")
+        if remember:
+            self.settings.set("sidebar_folded", self.sidebar_folded)
+
+    def hide_sidebar(self, hidden: bool):
+        """Paint's canvas-only view (Tab) takes the sidebar away altogether, and brings it back."""
+        self.side_frame.setVisible(not hidden)
+
     def _nav_changed(self, row):
         """Back in the Library: the photo just edited shows its new badges (edited, lens tag)."""
+        if row == ROW["Paint"]:                       # Paint opens with the sidebar folded: the canvas gets the room
+            if self._fold_before_paint is None:
+                self._fold_before_paint = self.sidebar_folded
+                self.set_sidebar_folded(True, remember=False)
+        elif self._fold_before_paint is not None:     # leaving Paint: as it was
+            was, self._fold_before_paint = self._fold_before_paint, None
+            self.side_frame.setVisible(True)
+            self.set_sidebar_folded(was, remember=False)
         if row == ROW["Infrared"] and getattr(self, "develop", None) is not None and self.develop.path:
             self.develop.save_sidecar()               # the Infrared tab reads the photo's edit from its sidecar
         if row == 0 and getattr(self, "develop", None) is not None and self.develop.path:
@@ -8342,6 +8390,8 @@ class _WheelGuard(QObject):
     (has focus). Without this, scrolling down the controls nudged every slider passing under the pointer, so the
     photo kept changing while someone was only reading the options (a tester, 2026-11-23)."""
 
+    _left = 0.0                                    # the part of a pixel not yet scrolled
+
     def eventFilter(self, obj, ev):
         from PySide6.QtCore import QEvent
         from PySide6.QtWidgets import QAbstractScrollArea, QAbstractSlider, QAbstractSpinBox
@@ -8353,7 +8403,12 @@ class _WheelGuard(QObject):
             if w is not None and w.verticalScrollBar() is not obj:
                 sb = w.verticalScrollBar()
                 steps = ev.angleDelta().y() / 120.0
-                sb.setValue(sb.value() - int(round(steps * QApplication.wheelScrollLines() * sb.singleStep())))
+                # touchpads and high-resolution wheels send many small steps: rounding each one lost them all
+                # (the panel did not move), so the part of a pixel left over is carried to the next event
+                want = steps * QApplication.wheelScrollLines() * sb.singleStep() + self._left
+                move = int(want)
+                self._left = want - move
+                sb.setValue(sb.value() - move)
             return True
         return False
 

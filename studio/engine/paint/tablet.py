@@ -56,6 +56,58 @@ class PenStats:
         return len({round(p, 5) for p in self.pressures if p > 0})
 
 
+class PressureWatch:
+    """Is the pen's pressure making the trip? Fed every pen and mouse event; ``state()`` answers in one of four
+    kinds for the pressure bar on the canvas (app/paint/tabletcheck.py: PressureMeter):
+
+    - ``waiting``  nothing has arrived yet
+    - ``mouse``    the last thing seen was a mouse (or a pen acting as one): no pressure
+    - ``flat``     pen events arrive, but pressed samples all carry the same value: pressure is not arriving
+    - ``ok``       pressure arrives and changes
+    """
+    NEED = 40                       # pressed samples before "flat" is said (a fifth of a second of drawing)
+
+    def __init__(self):
+        self.last = None            # "tablet" | "mouse"
+        self.pressure = 0.0         # the latest pressure (0 while the pen hovers)
+        self.peak = 0.0             # the hardest press of the stroke in hand (or the last one)
+        self.pressed = 0            # pressed samples seen
+        self.levels: set = set()    # distinct pressed values (kept small)
+        self._down = False
+
+    def tablet(self, pressure: float) -> None:
+        p = max(0.0, min(1.0, float(pressure)))
+        self.last = "tablet"
+        self.pressure = p
+        if p > 0:
+            if not self._down:
+                self.peak = 0.0     # a new stroke: its own peak
+            self._down = True
+            self.peak = max(self.peak, p)
+            self.pressed += 1
+            if len(self.levels) < 64:
+                self.levels.add(round(p, 4))
+        else:
+            self._down = False
+
+    def mouse(self) -> None:
+        self.last = "mouse"
+        self.pressure = 0.0
+        self._down = False
+
+    def state(self) -> tuple[str, float, str]:
+        """(kind, pressure 0..1, short text)."""
+        if self.last is None:
+            return "waiting", 0.0, "Pen: not seen yet"
+        if self.last == "mouse":
+            return "mouse", 0.0, "Mouse: no pressure"
+        if self.pressed >= self.NEED and len(self.levels) <= 2:
+            return "flat", self.pressure, "Pen: pressure not arriving (see Tablet check)"
+        if self.pressed == 0:
+            return "ok", 0.0, "Pen seen: press to test"
+        return "ok", self.pressure, f"Pen pressure {self.pressure * 100:.0f} %"
+
+
 def diagnose(st: PenStats, platform: str = "linux") -> list[tuple[str, str]]:
     """Returns (level, text) pairs; level is 'ok', 'warn' or 'bad' (shown green, amber, red)."""
     out: list = []

@@ -51,7 +51,9 @@ Read these before changing anything in this folder:
   libmypaint ISC, spectral.js MIT, Mixbox not usable), the architecture, Bill's answers and the research verdicts
   (0.9). **P0, P1 (all but history on disk) and the start of P2 built (2026-11-23/24)**: groups, pickers, swatches,
   keys, exports, smudge, pigment mixing, the MyPaint engine; `studio/engine/paint/`, `studio/app/paint/`; its Status
-  says what is next. Bill: quick tests only until the whole app is finished.
+  says what is next. Bill: quick tests only until the whole app is finished. **Section A (2026-11-29, after the
+  first painter's test) is the next Paint build**: fit the screen, keep up with the pen, a short starter set of
+  brushes, a painter's layout; nothing new before it.
 - `docs/PROGRESS.md`: where things stand. Keep it current.
 - `docs/CLI.md`: the Studio from the command line for other programs (the RPG Forge, Claude): `studio/cli_tools.py`,
   `studio-cli.bat`. A new tool gets its command there, with a test in `tests/test_cli_tools.py`. The MCP server

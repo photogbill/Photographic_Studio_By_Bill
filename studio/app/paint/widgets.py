@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QConicalGradient, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QMenu, QSlider, QToolButton, QWidget
 
 import numpy as np
 
@@ -449,3 +449,154 @@ class CurveBox(QWidget):
         self.curve = Curve(pts)
         self.update()
         self.curve_changed.emit(self.curve)
+
+
+class ToolRow(QWidget):
+    """Paint's tool bar. It never sets the window's minimum width: the controls are placed by hand, left to right,
+    and those there is no room for go into a "⋯" menu (the last ones first). On Linux a maximized or full-screen
+    window whose minimum width grows past the screen is dropped back to a normal window; a plain row of buttons
+    did exactly that on a 1920-pixel screen (a painter's report, 2026-11-29). ``add_right`` pins a fixed-width
+    widget (a label) to the right end, so changing text never changes the bar's width either."""
+    SPACING, MARGIN = 6, 8
+
+    def __init__(self):
+        super().__init__()
+        self.items: list = []                      # (widget, gap before it)
+        self.right: list = []
+        self.hidden: list = []
+        self.more = QToolButton(self)
+        self.more.setText("⋯")
+        self.more.setToolTip("More: the controls there is no room for")
+        self.more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._menu = QMenu(self.more)
+        self._menu.aboutToShow.connect(self._fill)
+        self.more.setMenu(self._menu)
+        self.more.hide()
+
+    def add(self, w, gap: int = 0):
+        w.setParent(self)
+        self.items.append((w, gap))
+        return w
+
+    def add_right(self, w, width: int):
+        w.setParent(self)
+        w.setFixedWidth(width)
+        self.right.append(w)
+        return w
+
+    def _row_height(self) -> int:
+        hs = [w.sizeHint().height() for w, _ in self.items] + [w.sizeHint().height() for w in self.right]
+        return (max(hs) if hs else 24) + 12
+
+    def sizeHint(self):
+        full = 2 * self.MARGIN + sum(w.sizeHint().width() + g + self.SPACING for w, g in self.items) + \
+            sum(w.width() + self.SPACING for w in self.right)
+        return QSize(full, self._row_height())
+
+    def minimumSizeHint(self):
+        return QSize(200, self._row_height())      # the same whatever the buttons and labels say
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.arrange()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.arrange()
+
+    def arrange(self):
+        h = self.height()
+        x_right = self.width() - self.MARGIN
+        for w in reversed(self.right):
+            x_right -= w.width()
+            w.setGeometry(x_right, (h - w.sizeHint().height()) // 2, w.width(), w.sizeHint().height())
+            x_right -= self.SPACING
+        more_w = self.more.sizeHint().width()
+        widths = [w.sizeHint().width() for w, _ in self.items]
+        need = sum(wd + g + self.SPACING for wd, (_, g) in zip(widths, self.items))
+        avail = x_right - self.MARGIN
+        room = avail if need <= avail else avail - more_w - self.SPACING
+        x, self.hidden, full = self.MARGIN, [], False
+        for (w, gap), wd in zip(self.items, widths):
+            if not full and x + gap + wd - self.MARGIN <= room:
+                x += gap
+                hh = w.sizeHint().height()
+                w.setGeometry(x, (h - hh) // 2, wd, hh)
+                w.show()
+                x += wd + self.SPACING
+            else:
+                full = True                        # everything after the first that does not fit folds away
+                w.hide()
+                self.hidden.append(w)
+        if self.hidden:
+            hh = self.more.sizeHint().height()
+            self.more.setGeometry(x, (h - hh) // 2, more_w, hh)
+            self.more.show()
+        else:
+            self.more.hide()
+
+    def _fill(self):
+        m = self._menu
+        m.clear()
+        for w in self.hidden:
+            if isinstance(w, QComboBox):
+                sub = m.addMenu(w.toolTip().split(" (")[0][:40] or "Choose")
+                for i in range(w.count()):
+                    a = sub.addAction(w.itemText(i))
+                    a.setCheckable(True)
+                    a.setChecked(i == w.currentIndex())
+                    a.triggered.connect(lambda _=False, w=w, i=i: w.setCurrentIndex(i))
+            elif isinstance(w, QCheckBox):
+                a = m.addAction(w.text())
+                a.setCheckable(True)
+                a.setChecked(w.isChecked())
+                a.triggered.connect(lambda on=False, w=w: w.setChecked(bool(on)))
+            elif isinstance(w, QToolButton):
+                a = m.addAction(w.property("long") or w.text())
+                if w.isCheckable():
+                    a.setCheckable(True)
+                    a.setChecked(w.isChecked())
+                a.triggered.connect(lambda _=False, w=w: w.click())
+
+
+class PenSlider(QSlider):
+    """A slider for a pen: press anywhere on it and it jumps there and follows, with a thick bar and a large
+    handle. The stock slider needs its 14-pixel handle found and caught first, which is tiring with a pen (a
+    painter's report, 2026-11-29)."""
+    HANDLE = 22
+    QSS = ("QSlider::groove:horizontal { height: 10px; border-radius: 5px; }"
+           "QSlider::sub-page:horizontal { border-radius: 5px; }"
+           "QSlider::handle:horizontal { width: 20px; height: 20px; margin: -6px 0; border-radius: 11px; }")
+
+    def __init__(self):
+        super().__init__(Qt.Orientation.Horizontal)
+        self.setMinimumHeight(28)
+        self.setStyleSheet(self.QSS)
+
+    def value_at(self, x: float) -> int:
+        span = max(1.0, self.width() - self.HANDLE)
+        t = min(1.0, max(0.0, (x - self.HANDLE / 2) / span))
+        return int(round(self.minimum() + t * (self.maximum() - self.minimum())))
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self.setFocus(Qt.FocusReason.MouseFocusReason)
+            self.setSliderDown(True)
+            self.setValue(self.value_at(e.position().x()))
+            e.accept()
+        else:
+            super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self.isSliderDown():
+            self.setValue(self.value_at(e.position().x()))
+            e.accept()
+        else:
+            super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self.isSliderDown():
+            self.setSliderDown(False)
+            e.accept()
+        else:
+            super().mouseReleaseEvent(e)
