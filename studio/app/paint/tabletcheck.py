@@ -50,7 +50,8 @@ class _Pad(QWidget):
         p.fillRect(self.rect(), QColor("#f4f1ea"))
         p.setPen(QColor("#9a9a9a"))
         if not self.trail:
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
+            p.drawText(self.rect().adjusted(8, 8, -8, -8),             # wraps in a narrow panel (W1)
+                       int(Qt.AlignmentFlag.AlignCenter) | int(Qt.TextFlag.TextWordWrap),
                        "Draw here with the pen: press lightly, then hard.\nTurn the pen over to test an eraser end.")
         for stroke in self.trail:
             for (a, pa), (b, pb) in zip(stroke, stroke[1:]):
@@ -189,7 +190,8 @@ class TabletCheck(QWidget):
         self.stats = PenStats()
         self.meter = None                  # the canvas's PressureMeter, set by the Paint page
         self.canvas = None                 # the Paint canvas, set by the Paint page (its measured delay)
-        v = QVBoxLayout(self)
+        from .widgets import PanelColumn
+        v = PanelColumn(self)                      # scrolls rather than squeezes in a short panel (W1)
         v.setContentsMargins(8, 8, 8, 8)
         intro = QLabel("What your pen sends to Paint, live. Draw in the box (or on the canvas).")
         intro.setWordWrap(True)
@@ -215,7 +217,8 @@ class TabletCheck(QWidget):
         self.diag.setWordWrap(True)
         self.diag.setTextFormat(Qt.TextFormat.RichText)
         v.addWidget(self.diag)
-        row = QHBoxLayout()
+        from .widgets import FlowLayout
+        row = FlowLayout()                         # wraps in a narrow panel (W1)
         reset = QPushButton("Start again")
         reset.clicked.connect(self.reset)
         row.addWidget(reset)

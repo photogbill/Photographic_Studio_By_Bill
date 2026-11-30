@@ -54,6 +54,10 @@ Read these before changing anything in this folder:
   says what is next. Bill: quick tests only until the whole app is finished. **Section A (2026-11-29, after the
   first painter's test) is the next Paint build**: fit the screen, keep up with the pen, a short starter set of
   brushes, a painter's layout; nothing new before it.
+- `BUILD_PLAN_PAINT_WORKSPACE.md`: **the next Paint build** (Bill, 2026-11-30, after the painter's second test and the
+  research in `BUILD_PLAN_PAINT.md` section B): W1 panels that never cut their contents, W2 docks (move, float,
+  second monitor), W3 workspaces and canvas-only / Focus, W4 blending in the brushes, W5 to W7 smaller refinements.
+  Its section 0 has the rules, how to run the tests and a map of the Paint code; its Status says what is built.
 - `docs/PROGRESS.md`: where things stand. Keep it current.
 - `docs/CLI.md`: the Studio from the command line for other programs (the RPG Forge, Claude): `studio/cli_tools.py`,
   `studio-cli.bat`. A new tool gets its command there, with a test in `tests/test_cli_tools.py`. The MCP server

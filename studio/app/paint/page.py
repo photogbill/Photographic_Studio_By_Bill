@@ -15,10 +15,9 @@ import os
 import numpy as np
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QCursor, QIcon, QKeySequence, QPixmap, QShortcut
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout,
-                               QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
-                               QPushButton, QScrollArea, QSlider, QTabWidget, QToolButton, QTreeWidget, QTreeWidgetItem,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QInputDialog, QLabel,
+                               QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QScrollArea, QSizePolicy,
+                               QSlider, QTabWidget, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ...engine.paint import autosave, keymap, ora, resize as _resize, swatches as swatch_files
 from ...engine.paint.brush import MODES as PAINT_MODES, SMUDGE_KINDS, presets
@@ -31,7 +30,8 @@ from .. import theme as T
 from ..common import Settings, report_problem
 from .canvas import PaintCanvas
 from .tabletcheck import PenSetup, PressureMeter, TabletCheck
-from .widgets import ColourWheel, CurveBox, GamutPicker, PenSlider, SwatchGrid, ToolRow, TrianglePicker
+from .widgets import (ColourWheel, CurveBox, ElideButton, ElideCheckBox, FlowLayout, GamutPicker, PenSlider,
+                      PanelColumn, SwatchGrid, ToolRow, TrianglePicker, _Square, fit_narrow)
 
 log = logging.getLogger("studio.paint")
 
@@ -81,7 +81,6 @@ class PaintPage(QWidget):
         self.canvas = PaintCanvas()
         self.split.addWidget(self.canvas)
         self.side = QTabWidget()
-        self.side.setMinimumWidth(270)
         self.side.setUsesScrollButtons(True)
         self.side.addTab(self._scroll(self._brush_tab()), "Brush")
         self.side.addTab(self._scroll(self._colour_tab()), "Colour")
@@ -96,7 +95,7 @@ class PaintPage(QWidget):
         self.side.addTab(self._scroll(self.tablet), "Tablet check")
         # the pressure bar on the canvas: is the pen's pressure making the trip? (Bill, 2026-11-29)
         self.pressure_meter = PressureMeter(self.canvas)
-        self.meter_cb = QCheckBox("Show the pressure bar on the canvas")
+        self.meter_cb = ElideCheckBox("Show the pressure bar on the canvas")
         self.meter_cb.setToolTip("A small bar in the canvas's bottom-left corner: it fills as you press, so you can "
                                  "see that your pen's pressure reaches Paint")
         self.meter_cb.setChecked(bool(self.settings.get("paint_pressure_bar", True)))
@@ -110,13 +109,16 @@ class PaintPage(QWidget):
         # the painter's layout: colour and brushes on the left, layers and the rest on the right, the painting
         # between them (as Krita is usually set up); "one side" keeps everything in the right panel
         self.left = QTabWidget()
-        self.left.setMinimumWidth(270)
+        self.left.setUsesScrollButtons(True)
         self.split.insertWidget(0, self.left)
         self.split.setStretchFactor(0, 0)
         self.split.setStretchFactor(1, 1)
         self.split.setStretchFactor(2, 0)
-        side_w = max(270, min(900, int(self.settings.get("paint_side_width", 340) or 340)))
-        left_w = max(270, min(900, int(self.settings.get("paint_left_width", 320) or 320)))
+        self._panel_min = self.panel_min_width()
+        self.side.setMinimumWidth(self._panel_min)
+        self.left.setMinimumWidth(self._panel_min)
+        side_w = max(self._panel_min, min(900, int(self.settings.get("paint_side_width", 340) or 340)))
+        left_w = max(self._panel_min, min(900, int(self.settings.get("paint_left_width", 320) or 320)))
         self.split.setSizes([left_w, 1400, side_w])
         self.split.splitterMoved.connect(self._panel_widths)
         root.addWidget(self.split, 1)
@@ -157,10 +159,35 @@ class PaintPage(QWidget):
 
     # ------------------------------------------------------------------ layout
     def _scroll(self, w):
+        """A panel in a scroll area that scrolls down only. Its contents wrap and shorten to fit (W1), and the
+        scroll bar's room is always kept, so a panel growing taller never makes everything in it narrower (the
+        colour wheel shrank on a click that way)."""
         s = QScrollArea()
         s.setWidgetResizable(True)
+        s.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        s.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        fit_narrow(w)
         s.setWidget(w)
         return s
+
+    def _panels(self):
+        """(name, panel widget, inner widget) for every panel, whichever side it is on."""
+        out = []
+        for tabs in (self.left, self.side):
+            for i in range(tabs.count()):
+                w = tabs.widget(i)
+                out.append((tabs.tabText(i), w, w.widget() if isinstance(w, QScrollArea) else w))
+        return out
+
+    def panel_min_width(self) -> int:
+        """The narrowest the side panels may go: the widest panel's own minimum (W1), never a number by hand."""
+        need = 0
+        for _, w, inner in self._panels():
+            extra = 0
+            if isinstance(w, QScrollArea):
+                extra = w.verticalScrollBar().sizeHint().width() + 2 * w.frameWidth()
+            need = max(need, inner.minimumSizeHint().width() + extra)
+        return need + 4                            # the tab widget's own frame
 
     def _toolbar(self):
         w = ToolRow()                              # never wider than the window: what does not fit goes into "⋯"
@@ -203,7 +230,7 @@ class PaintPage(QWidget):
         btn("⟳", lambda: self.canvas.rotate_by(15), "6: rotate the view right (5 resets)")
         btn("Mirror", lambda: self.canvas.toggle_mirror(), "M: flip the view to check proportions (the painting is "
                                                            "not changed)")
-        self.value_cb = QCheckBox("Values")
+        self.value_cb = ElideCheckBox("Values")
         self.value_cb.setToolTip("Show the painting in greys to check light and dark (the painting is not changed)")
         self.value_cb.toggled.connect(self._value_view)
         w.add(self.value_cb, 12)
@@ -297,9 +324,9 @@ class PaintPage(QWidget):
 
     def _brush_tab(self):
         w = QWidget()
-        v = QVBoxLayout(w)
+        v = PanelColumn(w)
         from ...engine.paint.pack import CATEGORIES
-        frow = QHBoxLayout()
+        frow = FlowLayout()
         self.brush_cat = QComboBox()
         self.brush_cat.addItem("All brushes", "")
         for c in CATEGORIES:
@@ -312,7 +339,7 @@ class PaintPage(QWidget):
         frow.addWidget(self.brush_cat)
         frow.addWidget(self.brush_find)
         v.addLayout(frow)
-        self.full_pack_cb = QCheckBox("Show the full pack")
+        self.full_pack_cb = ElideCheckBox("Show the full pack")
         self.full_pack_cb.setToolTip("The list starts with one or two brushes of each kind. Tick this for every "
                                      "built-in brush. Find a brush searches all of them either way.")
         self.full_pack_cb.setChecked(bool(self.settings.get("paint_full_pack", False)))
@@ -320,9 +347,13 @@ class PaintPage(QWidget):
         v.addWidget(self.full_pack_cb)
         self.brush_list = QListWidget()
         self.brush_list.setMaximumHeight(230)
+        # names shorten with "…" beside their stroke pictures in a narrow panel, never a sideways scroll (W1)
+        self.brush_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.brush_list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.brush_list.setResizeMode(QListWidget.ResizeMode.Adjust)
         for b in self.brushes:
             it = QListWidgetItem(b.name)
-            it.setToolTip(f"{b.tags}\nBest for: {b.best_for}\nWeak at: {b.weak_at}")
+            it.setToolTip(f"{b.name}\n{b.tags}\nBest for: {b.best_for}\nWeak at: {b.weak_at}")
             self.brush_list.addItem(it)
         self.brush_list.currentRowChanged.connect(self.select_brush)
         from PySide6.QtCore import QSize
@@ -344,6 +375,7 @@ class PaintPage(QWidget):
             s.valueChanged.connect(self._brush_from_ui)
             lb = QLabel(name)
             lb.setMinimumWidth(104)                # room for the number, so the sliders do not shift as it changes
+            lb.setProperty("keep_line", True)
             self._slider_lbls[name] = (lb, s)
             f.addRow(lb, s)
         self.mode_cb = QComboBox()
@@ -370,7 +402,7 @@ class PaintPage(QWidget):
         self.sm_rate = _slider(0, 100, 0)
         self.sm_rate.setToolTip("How much of the painting colour is mixed into the carried paint (an oily, "
                                 "loaded brush). 0 = smudge only")
-        self.sm_all = QCheckBox("Read every layer (pull paint from below up onto this layer)")
+        self.sm_all = ElideCheckBox("Read every layer (pull paint from below up onto this layer)")
         sf.addRow("Smudge", self.sm_kind)
         sf.addRow("Smudge length", self.sm_len)
         sf.addRow("Colour rate", self.sm_rate)
@@ -381,27 +413,27 @@ class PaintPage(QWidget):
             w_.valueChanged.connect(self._brush_from_ui)
         self.sm_all.toggled.connect(self._brush_from_ui)
         v.addWidget(self.smudge_box)
-        eb = QPushButton("Edit brush…")
+        eb = ElideButton("Edit brush…")
         eb.setToolTip("Every setting of this brush, with a live preview stroke: tip, dynamics, paper grain, a second "
                       "tip, scatter and colour jitter")
         eb.clicked.connect(lambda: self.open_brush_editor())
         v.addWidget(eb)
-        ib = QPushButton("Import brushes…")
+        ib = ElideButton("Import brushes…")
         ib.setToolTip("Brushes from Photoshop (.abr), Clip Studio (.sut), Krita (.kpp) and GIMP (.gbr, .gih). The "
                       "tips come across; most of the other "
                       "programs' settings do not, so set the dynamics in Edit brush afterwards.")
         ib.clicked.connect(lambda: self.import_brushes())
         v.addWidget(ib)
-        mb = QPushButton("Load MyPaint brushes (.myb)…")
+        mb = ElideButton("Load MyPaint brushes (.myb)…")
         mb.setToolTip("MyPaint's brushes, with all their curves, painted by our port of MyPaint's brush engine")
         mb.clicked.connect(lambda: self.load_mypaint())
         v.addWidget(mb)
-        tiprow = QHBoxLayout()
-        tb = QPushButton("Tip from a picture...")
+        tiprow = FlowLayout()
+        tb = ElideButton("Tip from a picture...")
         tb.setToolTip("Any picture becomes the brush's tip: a scan of an ink mark, a leaf, a sponge. Dark marks on a "
                       "light ground paint where they are dark.")
         tb.clicked.connect(self.load_tip)
-        rb = QPushButton("Round tip")
+        rb = ElideButton("Round tip")
         rb.clicked.connect(self.round_tip)
         tiprow.addWidget(tb)
         tiprow.addWidget(rb)
@@ -420,7 +452,7 @@ class PaintPage(QWidget):
         self.smooth_note = self._note()
         v.addWidget(self.smooth_note)
         v.addWidget(QLabel("Your pen's pressure curve (for every brush)"))
-        psb = QPushButton("Pen setup…")
+        psb = ElideButton("Pen setup…")
         psb.setToolTip("Measure your lightest and hardest press, set the sensitivity and watch your strokes change")
         psb.clicked.connect(lambda: self.open_pen_setup())
         v.addWidget(psb)
@@ -439,7 +471,7 @@ class PaintPage(QWidget):
 
     def _colour_tab(self):
         w = QWidget()
-        v = QVBoxLayout(w)
+        v = PanelColumn(w)
         from PySide6.QtWidgets import QStackedWidget
         self.picker_cb = QComboBox()
         self.pickers = [ColourWheel(), TrianglePicker(), GamutPicker()]
@@ -465,14 +497,13 @@ class PaintPage(QWidget):
             self.settings.set("paint_picker", i)
         self.picker_cb.currentIndexChanged.connect(pick_picker)
         v.addWidget(self.picker_cb)
-        self.picker_stack.setFixedHeight(250)          # never squeezed when the labels below it grow
         v.addWidget(self.picker_stack)
         v.addWidget(self.picker_note)
-        row = QHBoxLayout()
-        self.fg_sw = QPushButton()
+        row = FlowLayout()
+        self.fg_sw = ElideButton()
         self.fg_sw.setFixedSize(46, 46)
         self.fg_sw.setToolTip("Painting colour")
-        self.bg_sw = QPushButton()
+        self.bg_sw = ElideButton()
         self.bg_sw.setFixedSize(30, 30)
         self.bg_sw.setToolTip("Second colour (X swaps them)")
         self.bg_sw.clicked.connect(self.swap_colours)
@@ -486,7 +517,7 @@ class PaintPage(QWidget):
         self.gamut_lbl = self._note("")
         v.addWidget(self.gamut_lbl)
         v.addWidget(QLabel("Recent colours"))
-        self.recent_row = QHBoxLayout()
+        self.recent_row = FlowLayout()
         v.addLayout(self.recent_row)
         v.addWidget(QLabel("Swatches"))
         self.sw_cb = QComboBox()
@@ -498,7 +529,7 @@ class PaintPage(QWidget):
         v.addWidget(self.sw_grid)
         self.sw_note = self._note("")
         v.addWidget(self.sw_note)
-        r1, r2 = QHBoxLayout(), QHBoxLayout()
+        r1, r2 = FlowLayout(), FlowLayout()
         for r, text, fn, tip in (
                 (r1, "+ Colour", self._swatch_add, "Add the painting colour to this set"),
                 (r1, "From painting", self._swatch_from_painting,
@@ -507,7 +538,7 @@ class PaintPage(QWidget):
                 (r2, "Save set", self._swatch_save, "Save this set (as .gpl: Krita, GIMP, Inkscape and MyPaint "
                                                      "read it)"),
                 (r2, "Load set…", self._swatch_load, "Bring in a .gpl or Krita .kpl swatch set")):
-            b = QPushButton(text)
+            b = ElideButton(text)
             b.setToolTip(tip)
             b.clicked.connect(fn)
             r.addWidget(b)
@@ -525,7 +556,7 @@ class PaintPage(QWidget):
 
     def _layers_tab(self):
         w = QWidget()
-        v = QVBoxLayout(w)
+        v = PanelColumn(w)
         self.layer_list = QTreeWidget()
         self.layer_list.setHeaderHidden(True)
         self.layer_list.setIndentation(16)
@@ -534,8 +565,8 @@ class PaintPage(QWidget):
         self.layer_list.itemExpanded.connect(lambda it: self._fold(it, False))
         self.layer_list.itemCollapsed.connect(lambda it: self._fold(it, True))
         v.addWidget(self.layer_list)
-        row = QHBoxLayout()
-        row2 = QHBoxLayout()
+        row = FlowLayout()
+        row2 = FlowLayout()
         for r, text, fn, tip in (
                 (row, "+", self.add_layer, "New layer (inside the selected group when a group is selected)"),
                 (row, "−", self.delete_layer, "Delete the layer, or the group with everything in it"),
@@ -547,7 +578,7 @@ class PaintPage(QWidget):
                 (row2, "Ungroup", self.ungroup_layer, "Remove the selected group, keeping what is in it"),
                 (row2, "Merge", self.merge_down, "A layer: merge into the layer below it. A group: merge it "
                                                   "into one layer that looks the same")):
-            b = QPushButton(text)
+            b = ElideButton(text)
             b.setToolTip(tip)
             b.clicked.connect(fn)
             r.addWidget(b)
@@ -566,13 +597,13 @@ class PaintPage(QWidget):
         v.addLayout(f)
         self.blend_note = self._note()
         v.addWidget(self.blend_note)
-        self.l_vis = QCheckBox("Visible")
-        self.l_lock = QCheckBox("Locked (no painting)")
-        self.l_alpha = QCheckBox("Alpha lock (paint only where there is paint)")
+        self.l_vis = ElideCheckBox("Visible")
+        self.l_lock = ElideCheckBox("Locked (no painting)")
+        self.l_alpha = ElideCheckBox("Alpha lock (paint only where there is paint)")
         for cb in (self.l_vis, self.l_lock, self.l_alpha):
             cb.clicked.connect(self._layer_props)
             v.addWidget(cb)
-        bgrow = QHBoxLayout()
+        bgrow = FlowLayout()
         bgrow.addWidget(QLabel("Paper"))
         self.paper_cb = QComboBox()
         self.paper_cb.addItems(["White", "Warm paper", "Grey", "Black", "See-through"])
@@ -580,36 +611,36 @@ class PaintPage(QWidget):
         bgrow.addWidget(self.paper_cb)
         v.addLayout(bgrow)
         from ...engine.paint.adjust import ADJUSTMENTS
-        mrow = QHBoxLayout()
+        mrow = FlowLayout()
         for text, fn, tip in (("Add mask", self.add_mask, "A mask that shows everything (or the selection)"),
                               ("Apply mask", self.apply_mask, "Bake the mask into the paint"),
                               ("Delete mask", self.delete_mask, "Remove the mask")):
-            b = QPushButton(text)
+            b = ElideButton(text)
             b.setToolTip(tip)
             b.clicked.connect(fn)
             mrow.addWidget(b)
         v.addLayout(mrow)
-        self.mask_cb = QCheckBox("Paint on the mask (black hides, white shows)")
+        self.mask_cb = ElideCheckBox("Paint on the mask (black hides, white shows)")
         self.mask_cb.toggled.connect(lambda on: setattr(self.canvas, "mask_mode", on))
         v.addWidget(self.mask_cb)
-        self.clip_cb = QCheckBox("Clip to the layer below (shows only on its paint)")
+        self.clip_cb = ElideCheckBox("Clip to the layer below (shows only on its paint)")
         self.clip_cb.toggled.connect(self._clip_toggle)
         v.addWidget(self.clip_cb)
-        arow = QHBoxLayout()
+        arow = FlowLayout()
         self.adj_cb = QComboBox()
         for k, (n, best, weak) in ADJUSTMENTS.items():
             self.adj_cb.addItem(n, k)
             self.adj_cb.setItemData(self.adj_cb.count() - 1, f"Best for: {best}. Weak at: {weak}.",
                                     Qt.ItemDataRole.ToolTipRole)
-        ab = QPushButton("Add adjustment layer")
+        ab = ElideButton("Add adjustment layer")
         ab.clicked.connect(self.add_adjustment)
-        eb2 = QPushButton("Edit…")
+        eb2 = ElideButton("Edit…")
         eb2.clicked.connect(self.edit_adjustment)
         arow.addWidget(self.adj_cb)
         arow.addWidget(ab)
         arow.addWidget(eb2)
         v.addLayout(arow)
-        krow = QHBoxLayout()
+        krow = FlowLayout()
         for text, fn, tip in (("Filter layer", self.add_filter_layer, "A filter (the one chosen in Select > "
                                 "Filters) on everything below, changeable later; nothing is painted over"),
                               ("Fill layer", self.add_fill_layer, "A layer of the painting colour that fills "
@@ -617,13 +648,13 @@ class PaintPage(QWidget):
                               ("File layer…", self.add_file_layer, "A picture file linked as a layer: when the "
                                "file changes, Reload shows the new version"),
                               ("Reload", self.reload_file_layers, "Read every linked picture again")):
-            b = QPushButton(text)
+            b = ElideButton(text)
             b.setToolTip(tip)
             b.clicked.connect(fn)
             krow.addWidget(b)
         v.addLayout(krow)
         v.addWidget(QLabel("Paint relief (impasto)"))
-        self.relief_cb = QCheckBox("Light the paint's thickness")
+        self.relief_cb = ElideCheckBox("Light the paint's thickness")
         self.relief_cb.setToolTip("Thick paint (brushes with Thickness, knives, bristles) shows its ridges under a "
                                   "light you can move. Only the view changes, not the paint.")
         self.relief_cb.toggled.connect(self._relief)
@@ -637,7 +668,7 @@ class PaintPage(QWidget):
             sl.valueChanged.connect(self._relief)
             rf.addRow(name, sl)
         v.addLayout(rf)
-        self.bits_cb = QCheckBox("Save layers in 16-bit")
+        self.bits_cb = ElideCheckBox("Save layers in 16-bit")
         self.bits_cb.setToolTip("Best for: soft glazes and slow fades keep every shade. Weak at: larger files; "
                                 "MyPaint and Krita read it (Krita turns it to 8-bit), other programs may not.")
         self.bits_cb.toggled.connect(self._bits)
@@ -739,7 +770,7 @@ class PaintPage(QWidget):
             self._keep_myb(p)
             self.brushes.append(b)
             it = QListWidgetItem(b.name)
-            it.setToolTip(f"Best for: {b.best_for}\nWeak at: {b.weak_at}")
+            it.setToolTip(f"{b.name}\nBest for: {b.best_for}\nWeak at: {b.weak_at}")
             self.brush_list.addItem(it)
             added += 1
         if added:
@@ -907,7 +938,7 @@ class PaintPage(QWidget):
     def add_brush(self, b):
         self.brushes.append(b)
         it = QListWidgetItem(b.name)
-        it.setToolTip(f"Best for: {b.best_for}\nWeak at: {b.weak_at}")
+        it.setToolTip(f"{b.name}\nBest for: {b.best_for}\nWeak at: {b.weak_at}")
         self.brush_list.addItem(it)
         self.select_brush(len(self.brushes) - 1)
 
@@ -1001,18 +1032,18 @@ class PaintPage(QWidget):
 
     # ------------------------------------------------------------------ select, edit, transform, filters (P4)
     def _select_tab(self):
-        from PySide6.QtWidgets import QGridLayout, QDoubleSpinBox
+        from PySide6.QtWidgets import QDoubleSpinBox
         from ...engine.paint import adjust, select
         w = QWidget()
-        v = QVBoxLayout(w)
-        g = QGridLayout()
+        v = PanelColumn(w)
+        g = FlowLayout()
         self.sel_btns = {}
         for i, (k, (name, best, weak)) in enumerate(list(select.TOOLS.items()) + [("liquify", ("Liquify", "", ""))]):
-            b = QPushButton(name)
+            b = ElideButton(name)
             b.setCheckable(True)
             b.setToolTip(f"Best for: {best}. Weak at: {weak}." if best else "Push paint around with a brush")
             b.clicked.connect(lambda _=False, k=k: self.set_tool(k))
-            g.addWidget(b, i // 3, i % 3)
+            g.addWidget(b)
             self.sel_btns[k] = b
         v.addLayout(g)
         f = QFormLayout()
@@ -1035,29 +1066,29 @@ class PaintPage(QWidget):
                                         ("Feather", lambda: self._sel_op("feather")),
                                         ("From layer", self.select_from_layer))):
             if i % 4 == 0:
-                row = QHBoxLayout()
+                row = FlowLayout()
                 v.addLayout(row)
-            b = QPushButton(text)
+            b = ElideButton(text)
             b.clicked.connect(fn)
             row.addWidget(b)
         self.sel_note = self._note("Nothing selected: everything can be painted.")
         v.addWidget(self.sel_note)
         v.addWidget(QLabel("Edit"))
-        row = QHBoxLayout()
+        row = FlowLayout()
         for text, fn, tip in (("Cut", self.cut, "Ctrl+X"), ("Copy", self.copy_sel, "Ctrl+C"),
                               ("Paste", self.paste, "Ctrl+V: a new layer"), ("Delete", self.delete_sel, "Del"),
                               ("Fill", self.fill_sel, "Fill the selection with the painting colour")):
-            b = QPushButton(text)
+            b = ElideButton(text)
             b.setToolTip(tip)
             b.clicked.connect(fn)
             row.addWidget(b)
         v.addLayout(row)
         v.addWidget(QLabel("Transform (the selection, or the whole layer)"))
         from ...engine.paint.transform import KINDS as TF_KINDS
-        trow = QHBoxLayout()
+        trow = FlowLayout()
         for k in ("free", "perspective", "warp", "mesh", "cage"):
             n, best, weak = TF_KINDS[k]
-            b = QPushButton(n)
+            b = ElideButton(n)
             b.setToolTip(f"On the canvas. Best for: {best}. Weak at: {weak}.")
             b.clicked.connect(lambda _=False, k=k: self.start_transform(k))
             trow.addWidget(b)
@@ -1074,13 +1105,13 @@ class PaintPage(QWidget):
             sp.valueChanged.connect(self._transform_preview)
             tf.addRow(label, sp)
             self.tf[key] = sp
-        self.tf_flip = QCheckBox("Flip across")
+        self.tf_flip = ElideCheckBox("Flip across")
         self.tf_flip.toggled.connect(self._transform_preview)
         tf.addRow(self.tf_flip)
         v.addLayout(tf)
-        row = QHBoxLayout()
+        row = FlowLayout()
         for text, fn in (("Apply", self.transform_apply), ("Cancel", self.transform_cancel)):
-            b = QPushButton(text)
+            b = ElideButton(text)
             b.clicked.connect(fn)
             row.addWidget(b)
         v.addLayout(row)
@@ -1088,14 +1119,14 @@ class PaintPage(QWidget):
                                "once and stays sharp. Perspective, warp and liquify: Liquify above pushes paint; "
                                "the others from the engine (scripting) for now."))
         v.addWidget(QLabel("Filters"))
-        frow = QHBoxLayout()
+        frow = FlowLayout()
         self.filter_cb = QComboBox()
         for k, (n, best, weak) in adjust.FILTERS.items():
             self.filter_cb.addItem(n, k)
             self.filter_cb.setItemData(self.filter_cb.count() - 1, f"Best for: {best}. Weak at: {weak}.",
                                        Qt.ItemDataRole.ToolTipRole)
         self.filter_amt = _slider(5, 300, 100)
-        fb = QPushButton("Apply")
+        fb = ElideButton("Apply")
         fb.clicked.connect(self.apply_filter)
         frow.addWidget(self.filter_cb)
         frow.addWidget(self.filter_amt)
@@ -1275,7 +1306,7 @@ class PaintPage(QWidget):
 
     def _fill_tab(self):
         w = QWidget()
-        v = QVBoxLayout(w)
+        v = PanelColumn(w)
         v.addWidget(QLabel("<b>Fill</b>"))
         f = QFormLayout()
         self.f_tol = _slider(0, 100, 10)
@@ -1304,7 +1335,7 @@ class PaintPage(QWidget):
         for k, (name, _, _) in SPACES.items():
             self.g_space.addItem(name, k)
         self.g_space.setCurrentIndex(list(SPACES).index("oklab"))
-        self.g_clear = QCheckBox("Painting colour to see-through (instead of to the second colour)")
+        self.g_clear = ElideCheckBox("Painting colour to see-through (instead of to the second colour)")
         for wdg in (self.g_kind, self.g_space):
             wdg.currentIndexChanged.connect(self._fill_from_ui)
         self.g_clear.toggled.connect(self._fill_from_ui)
@@ -1328,12 +1359,13 @@ class PaintPage(QWidget):
         self.hist_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.hist_list.customContextMenuRequested.connect(self._history_menu)
         v.addWidget(self.hist_list, 1)
-        b = QPushButton("Side by side with the other branch")
+        b = ElideButton("Side by side with the other branch")
         b.setToolTip("Show where you are next to the newest step of another branch. Right-click any step to "
                      "compare with that one instead.")
         b.clicked.connect(lambda: self.compare_steps(None))
         v.addWidget(b)
         self._hist_nodes = []
+        fit_narrow(w)                              # not in a scroll area: its list scrolls by itself
         return w
 
     def _history_menu(self, pos):
@@ -1506,13 +1538,13 @@ class PaintPage(QWidget):
         v.addWidget(QLabel("Working colour space"))
         self.space_lbl = self._note("")
         v.addWidget(self.space_lbl)
-        row = QHBoxLayout()
+        row = FlowLayout()
         self.wspace_cb = QComboBox()
         for k, (n, best, weak) in SPACES.items():
             self.wspace_cb.addItem(n, k)
             self.wspace_cb.setItemData(self.wspace_cb.count() - 1, f"Best for: {best}. Weak at: {weak}.",
                                       Qt.ItemDataRole.ToolTipRole)
-        b = QPushButton("Convert to it")
+        b = ElideButton("Convert to it")
         b.setToolTip("Convert the whole painting to this working space (the colours stay as they look)")
         b.clicked.connect(lambda: self.convert_space(self.wspace_cb.currentData()))
         row.addWidget(self.wspace_cb)
@@ -1524,12 +1556,12 @@ class PaintPage(QWidget):
         v.addWidget(QLabel("HDR view exposure"))
         v.addWidget(self.exp_s)
         v.addWidget(QLabel("Soft proof (show it as printed)"))
-        prow = QHBoxLayout()
-        self.proof_cb = QCheckBox("Soft proof")
+        prow = FlowLayout()
+        self.proof_cb = ElideCheckBox("Soft proof")
         self.proof_cb.toggled.connect(self._proof)
-        self.proof_gamut = QCheckBox("Mark colours the paper cannot hold")
+        self.proof_gamut = ElideCheckBox("Mark colours the paper cannot hold")
         self.proof_gamut.toggled.connect(self._proof)
-        pb = QPushButton("Printer profile…")
+        pb = ElideButton("Printer profile…")
         pb.clicked.connect(self._pick_proof)
         prow.addWidget(self.proof_cb)
         prow.addWidget(pb)
@@ -1709,7 +1741,7 @@ class PaintPage(QWidget):
             if it.widget():
                 it.widget().deleteLater()
         for col in self.recent:
-            b = QPushButton()
+            b = ElideButton()
             b.setFixedSize(22, 22)
             b.setStyleSheet(f"background:{to_hex(col)}; border:1px solid {T.LINE};")
             b.clicked.connect(lambda _=False, cc=col: self.set_colour(cc))
@@ -1742,12 +1774,12 @@ class PaintPage(QWidget):
                                      Qt.ItemDataRole.ToolTipRole)
         self.harm_cb.currentIndexChanged.connect(self._refresh_harmony)
         v.addWidget(self.harm_cb)
-        self.harm_row = QHBoxLayout()
+        self.harm_row = FlowLayout()
         v.addLayout(self.harm_row)
         v.addWidget(self._note("Colours in harmony with the painting colour: same lightness and chroma, hue turned "
                                "in OKLCH (so steps look even). Click one to paint with it."))
         v.addWidget(QLabel("Gamut mask"))
-        row = QHBoxLayout()
+        row = FlowLayout()
         self.gmask_cb = QComboBox()
         for k, (n, _sec, best, weak) in GAMUT_MASKS.items():
             self.gmask_cb.addItem(n, k)
@@ -1770,7 +1802,7 @@ class PaintPage(QWidget):
         v.addWidget(self._note("With a mask on, a colour picked outside the open sectors is moved to the nearest "
                                "open hue (lightness and chroma kept; greys pass). Picking from the painting is not "
                                "changed. Weak at: the pickers themselves still show the whole wheel."))
-        b = QPushButton("Palette from a photo…")
+        b = ElideButton("Palette from a photo…")
         b.setToolTip("A swatch set of a picture's main colour masses (dark to light)")
         b.clicked.connect(self._swatch_from_photo)
         v.addWidget(b)
@@ -1791,7 +1823,7 @@ class PaintPage(QWidget):
             report_problem("Paint: colour harmony", err)
             return
         for col in cols:
-            b = QPushButton()
+            b = ElideButton()
             b.setFixedSize(34, 26)
             b.setToolTip(to_hex(col))
             b.setStyleSheet(f"background:{to_hex(col)}; border:1px solid {T.LINE};")
@@ -1823,7 +1855,7 @@ class PaintPage(QWidget):
     def _aids_tab(self):
         from ...engine.paint.aids import ASSISTANTS, SYMMETRY
         w = QWidget()
-        v = QVBoxLayout(w)
+        v = PanelColumn(w)
         v.addWidget(QLabel("Assistants"))
         self.assist_cb = QComboBox()
         for k, (n, best, weak) in ASSISTANTS.items():
@@ -1856,20 +1888,20 @@ class PaintPage(QWidget):
         self.assist_cb.currentIndexChanged.connect(chosen)
         self.persp_cb.currentIndexChanged.connect(chosen)
         chosen()
-        row = QHBoxLayout()
+        row = FlowLayout()
         for text, fn, tip in (("Place", lambda: self.set_tool("assistant"), "Click the points on the painting"),
                               ("Remove last", self._assist_remove, "Take away the last assistant"),
                               ("Clear", self._assist_clear, "Take away every assistant")):
-            b = QPushButton(text)
+            b = ElideButton(text)
             b.setToolTip(tip)
             b.clicked.connect(fn)
             row.addWidget(b)
         v.addLayout(row)
-        self.assist_on_cb = QCheckBox("Strokes follow the assistants")
+        self.assist_on_cb = ElideCheckBox("Strokes follow the assistants")
         self.assist_on_cb.setChecked(True)
         self.assist_on_cb.toggled.connect(lambda on: (setattr(self.canvas, "assist_on", on), self.canvas.update()))
         v.addWidget(self.assist_on_cb)
-        row = QHBoxLayout()
+        row = FlowLayout()
         row.addWidget(QLabel("Snapping"))
         self.assist_str = QSlider(Qt.Orientation.Horizontal)
         self.assist_str.setRange(0, 100)
@@ -1889,7 +1921,7 @@ class PaintPage(QWidget):
                 self.sym_cb.setItemData(self.sym_cb.count() - 1, f"Best for: {best}. Weak at: {weak}.",
                                         Qt.ItemDataRole.ToolTipRole)
         v.addWidget(self.sym_cb)
-        row = QHBoxLayout()
+        row = FlowLayout()
         from PySide6.QtWidgets import QSpinBox
         self.spokes_sb = QSpinBox()
         self.spokes_sb.setRange(2, 32)
@@ -1897,11 +1929,11 @@ class PaintPage(QWidget):
         self.spokes_sb.setPrefix("Spokes ")
         self.spokes_sb.valueChanged.connect(lambda n: (setattr(self.canvas, "spokes", n), self.canvas.update()))
         row.addWidget(self.spokes_sb)
-        b = QPushButton("Set centre")
+        b = ElideButton("Set centre")
         b.setToolTip("Click where the mirror line or the centre of the spokes goes")
         b.clicked.connect(lambda: self.set_tool("symmetry_centre"))
         row.addWidget(b)
-        b = QPushButton("Centre")
+        b = ElideButton("Centre")
         b.setToolTip("Back to the middle of the canvas")
         b.clicked.connect(lambda: (setattr(self.canvas, "sym_centre", None), self.canvas.update()))
         row.addWidget(b)
@@ -1918,8 +1950,8 @@ class PaintPage(QWidget):
             self.canvas.update()
         self.sym_cb.currentIndexChanged.connect(sym)
         v.addWidget(QLabel("Grid and guides"))
-        row = QHBoxLayout()
-        self.grid_cb = QCheckBox("Grid")
+        row = FlowLayout()
+        self.grid_cb = ElideCheckBox("Grid")
         self.grid_cb.toggled.connect(lambda on: (setattr(self.canvas, "show_grid", on), self.canvas.update()))
         row.addWidget(self.grid_cb)
         self.grid_sb = QSpinBox()
@@ -1928,19 +1960,19 @@ class PaintPage(QWidget):
         self.grid_sb.setSuffix(" px")
         self.grid_sb.valueChanged.connect(lambda n: (setattr(self.canvas, "grid", n), self.canvas.update()))
         row.addWidget(self.grid_sb)
-        self.snap_cb = QCheckBox("Snap")
+        self.snap_cb = ElideCheckBox("Snap")
         self.snap_cb.setToolTip("Selection corners and assistant points snap to the grid (and always to guides)")
         self.snap_cb.toggled.connect(lambda on: setattr(self.canvas, "snap_grid", on))
         row.addWidget(self.snap_cb)
         v.addLayout(row)
-        row = QHBoxLayout()
+        row = FlowLayout()
         for text, kind in (("+ Across", "h"), ("+ Down", "v")):
-            b = QPushButton(text)
+            b = ElideButton(text)
             b.setToolTip("A guide line across the painting (asks where)" if kind == "h" else
                          "A guide line down the painting (asks where)")
             b.clicked.connect(lambda _=False, k=kind: self._add_guide(k))
             row.addWidget(b)
-        b = QPushButton("Clear guides")
+        b = ElideButton("Clear guides")
         b.clicked.connect(lambda: (self.canvas.guides.clear(), self.canvas.update()))
         row.addWidget(b)
         v.addLayout(row)
@@ -1974,22 +2006,22 @@ class PaintPage(QWidget):
     # ------------------------------------------------------------------ reference images (P6)
     def _reference_tab(self):
         w = QWidget()
-        v = QVBoxLayout(w)
+        v = PanelColumn(w)
         self.ref_list = QListWidget()
         self.ref_list.setMaximumHeight(110)
         self.ref_list.currentRowChanged.connect(self._ref_show)
         v.addWidget(self.ref_list)
-        row = QHBoxLayout()
+        row = FlowLayout()
         for text, fn, tip in (("Add…", self._ref_add, "Bring in reference photos (they stay outside the painting)"),
                               ("Remove", self._ref_remove, "Take the chosen reference away"),
                               ("Pin", self._ref_pin, "Float the reference in its own window, on top, to place "
                                                      "beside the canvas")):
-            b = QPushButton(text)
+            b = ElideButton(text)
             b.setToolTip(tip)
             b.clicked.connect(fn)
             row.addWidget(b)
         v.addLayout(row)
-        self.ref_grey = QCheckBox("Greyscale (check values)")
+        self.ref_grey = ElideCheckBox("Greyscale (check values)")
         self.ref_grey.toggled.connect(lambda _: self._ref_show(self.ref_list.currentRow()))
         v.addWidget(self.ref_grey)
         self.ref_view = RefView()
@@ -2461,7 +2493,7 @@ class PaintPage(QWidget):
             sb.setRange(16, self.MAX_SIDE)
             sb.setSuffix(" px")
             sb.setValue(int(val))
-        d.keep = QCheckBox("Keep the shape (width and height change together)")
+        d.keep = ElideCheckBox("Keep the shape (width and height change together)")
         d.keep.setChecked(True)
         ratio = doc.width / max(1, doc.height)
         busy = [False]
@@ -2526,7 +2558,7 @@ class PaintPage(QWidget):
             sb.setSuffix(" px")
             sb.setSingleStep(100)
             sb.setValue(int(val))
-        turn = QPushButton("Turn (portrait / landscape)")
+        turn = ElideButton("Turn (portrait / landscape)")
         d.paper = QComboBox()
         d.paper.addItem("White paper", False)
         d.paper.addItem("See-through (no paper)", True)
@@ -2695,8 +2727,8 @@ class PaintPage(QWidget):
         q = QSpinBox()
         q.setRange(50, 100)
         q.setValue(int(self.settings.get("paint_export_quality", 92) or 92))
-        lossless = QCheckBox("Lossless (WebP: exact, larger)")
-        relief = QCheckBox("With the paint's relief, lit as on the canvas")
+        lossless = ElideCheckBox("Lossless (WebP: exact, larger)")
+        relief = ElideCheckBox("With the paint's relief, lit as on the canvas")
         relief.setChecked(self.canvas.light is not None)
         relief.setEnabled(any(l.height for l in self.canvas.doc.layers))
         note = self._note("")
@@ -2895,7 +2927,7 @@ class PaintPage(QWidget):
 
     def _keys_tab(self):
         w = QWidget()
-        v = QVBoxLayout(w)
+        v = PanelColumn(w)
         v.addWidget(self._note(
             "Tablet keys and pen buttons: set them to send a key in the tablet's own settings (Huion's driver, or "
             "OpenTabletDriver on Linux), then click an action here and press that tablet key. Each action can have "
@@ -2906,7 +2938,7 @@ class PaintPage(QWidget):
         v.addLayout(self.keys_form)
         self._key_btns = {}
         for a, (name, what, _) in keymap.ACTIONS.items():
-            b = QPushButton()
+            b = ElideButton()
             b.setToolTip(f"{name}: {what}. Click, then press a key (or a tablet key). Esc: cancel. Backspace: "
                          "no key." if what else f"{name}. Click, then press a key.")
             b.clicked.connect(lambda _=False, a=a: self._capture_key(a))
@@ -2914,7 +2946,7 @@ class PaintPage(QWidget):
             self.keys_form.addRow(name, b)
         self.keys_note = self._note("")
         v.addWidget(self.keys_note)
-        reset = QPushButton("All keys back to how they came")
+        reset = ElideButton("All keys back to how they came")
         reset.clicked.connect(self._reset_keys)
         v.addWidget(reset)
         v.addStretch(1)
@@ -2992,12 +3024,13 @@ class PaintPage(QWidget):
 
 
 
-class MaskRing(QWidget):
-    """The OKLCH hue ring with the gamut mask's closed sectors dimmed."""
+class MaskRing(_Square, QWidget):
+    """The OKLCH hue ring with the gamut mask's closed sectors dimmed. Square, 150 to 180 px (W1)."""
+    CAP = 180
 
     def __init__(self):
         super().__init__()
-        self.setFixedHeight(90)
+        self._square_policy()
         self.mask, self.rot = "none", 0
 
     def set_mask(self, mask, rot):
@@ -3033,6 +3066,7 @@ class RefView(QLabel):
     def __init__(self):
         super().__init__()
         self.setMinimumHeight(200)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setStyleSheet("background:#111")
         self._arr = None
@@ -3061,6 +3095,14 @@ class RefView(QLabel):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._rescale()
+
+    def minimumSizeHint(self):
+        from PySide6.QtCore import QSize
+        return QSize(120, 200)                     # the picture is scaled to fit: it never holds the panel wide
+
+    def sizeHint(self):
+        from PySide6.QtCore import QSize
+        return QSize(300, 260)
 
     def pick_at(self, x, y):
         """Colour at widget position (x, y), or None off the picture."""

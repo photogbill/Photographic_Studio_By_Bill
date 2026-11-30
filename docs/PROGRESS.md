@@ -1,5 +1,17 @@
 # Build progress
 
+## Paint workspace W1: panels that never cut their contents (2026-11-30, chat session with Bill)
+
+Built W1 of `BUILD_PLAN_PAINT_WORKSPACE.md` (its Status note has the detail): every Paint panel can be made as narrow
+as 220 px (the side panels' minimum now comes from their contents: 188 px) with nothing cut off; rows wrap
+(`widgets.FlowLayout`), long buttons and tick boxes shorten with "…" (`ElideButton`, `ElideCheckBox`), forms put a
+long label above its field, the pickers are square 150 to 320 px, and panels scroll instead of squeezing
+(`PanelColumn`). Found and fixed on the way: **PySide6 6.12.0 crashes the Studio on Python 3.10 and 3.11**
+(upstream PYSIDE-3474: every Qt call that returns nothing loses a reference to None). Bill's `.venv` is Python 3.10.8
+with 6.12.0, so requirements.txt and pyproject.toml now leave out 6.12.0 below Python 3.12; the launchers reinstall
+by themselves when requirements.txt changes. Paint page tests 34 and engine tests 53 pass offscreen on Linux with
+PySide6 6.11.3. Not tried with a real pen or on Windows. Next: W2 (docks).
+
 ## Paint, first painter's test and audit (2026-11-29, chat session with Bill)
 
 Bill's friend tried Paint 0.1.20 on Linux with her pen and reported: the window will not stay full screen, panels

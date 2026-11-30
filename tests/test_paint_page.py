@@ -605,8 +605,9 @@ def test_hints_are_off_until_asked_for_and_the_panel_can_be_resized(page):
     page.set_hints(True)
     assert not page.brush_note.isHidden() and page.settings.get("paint_hints") is True
     page.set_hints(False)
-    assert page.side.minimumWidth() == 270 and page.side.maximumWidth() > 2000   # no fixed width any more
-    assert page.picker_stack.minimumHeight() == page.picker_stack.maximumHeight() == 250
+    # the panels' narrowest width comes from what is in them (W1), not a number written by hand
+    assert page.side.minimumWidth() == page.panel_min_width() <= 240 and page.side.maximumWidth() > 2000
+    assert page.left.minimumWidth() == page.side.minimumWidth()
 
 
 def test_sidebar_folds_for_paint_and_tab_hides_it(tmp_path, monkeypatch):
@@ -691,3 +692,91 @@ def test_brush_pictures_and_shift_drag_size(page):
     assert page.canvas._moving and page.canvas._settle.isActive()
     page.canvas._settled()
     assert not page.canvas._moving
+
+
+def test_panels_never_cut_their_contents(page):
+    """W1 (BUILD_PLAN_PAINT_WORKSPACE): at 220, 280 and 420 px every panel's contents fit inside it (rows wrap,
+    long texts shorten), each panel can go to 220 px, and the colour wheel stays square at the same size when
+    recent colours fill in and a stroke is painted (it once shrank on a click)."""
+    from PySide6.QtWidgets import QApplication, QScrollArea, QWidget
+    app = QApplication.instance()
+    page.resize(1400, 900)
+    page.show()
+    app.processEvents()
+    assert page.panel_min_width() <= 240
+    for name, w, inner in page._panels():
+        assert inner.minimumSizeHint().width() <= 220, name
+    for width in (220, 280, 420):
+        page.split.setSizes([width, 1400 - 2 * width, width])
+        app.processEvents()
+        for tabs in (page.left, page.side):
+            assert abs(tabs.width() - width) <= 2
+            for i in range(tabs.count()):
+                tabs.setCurrentIndex(i)
+                app.processEvents()
+                w = tabs.widget(i)
+                inner = w.widget() if isinstance(w, QScrollArea) else w
+                room = w.viewport().width() if isinstance(w, QScrollArea) else w.width()
+                assert inner.width() <= room, (tabs.tabText(i), width, inner.width(), room)
+                for d in inner.findChildren(QWidget):
+                    if d.isVisibleTo(inner) and d.width() > 0:
+                        right = d.mapTo(inner, d.rect().topRight()).x()
+                        assert right <= inner.width(), (tabs.tabText(i), width, type(d).__name__, right)
+        # the colour wheel: square, and the same size after the colour and a stroke change what is under it
+        page.show_tab("Colour")
+        app.processEvents()
+        wheel = page.wheel                     # drawn as a circle of side min(width, height), centred
+        side = min(wheel.width(), wheel.height())
+        assert wheel.height() == page.picker_stack.height() == max(150, min(wheel.width(), 320))
+        assert 150 <= side <= 320 and side == min(wheel.width(), 320)
+        for col in ((0.8, 0.2, 0.1), (0.1, 0.6, 0.3), (0.2, 0.3, 0.9), (0.9, 0.9, 0.2), (0.5, 0.1, 0.6)):
+            page.set_colour(col)
+            page._remember_colour()
+        page.canvas.stroke_from(_line())
+        app.processEvents()
+        assert min(wheel.width(), wheel.height()) == side and wheel.height() == max(150, min(wheel.width(), 320)), \
+            (width, wheel.width(), wheel.height())
+    page.split.setSizes([300, 800, 300])
+
+
+def test_wrapping_row_and_shortened_texts(page):
+    """The pieces W1 is built from, with known answers: a wrapping row's minimum is its widest child and it is
+    taller when narrower; a shortened button keeps its full text and shows it as the tooltip."""
+    from PySide6.QtWidgets import QApplication, QPushButton, QWidget
+    from studio.app.paint.widgets import ElideButton, ElideCheckBox, FlowLayout
+    app = QApplication.instance()
+    host = QWidget()
+    row = FlowLayout(host)
+    bs = []
+    for wd in (60, 80, 100):
+        b = QPushButton("x")
+        b.setFixedWidth(wd)
+        row.addWidget(b)
+        bs.append(b)
+    assert row.minimumSize().width() == 100
+    one_line = row.heightForWidth(400)
+    assert row.heightForWidth(150) > one_line and row.heightForWidth(100) > row.heightForWidth(150)
+    host.resize(400, one_line)
+    host.show()
+    app.processEvents()
+    assert len({b.y() for b in bs}) == 1                      # wide enough: one line
+    host.resize(150, row.heightForWidth(150))
+    app.processEvents()
+    assert len({b.y() for b in bs}) > 1 and all(b.geometry().right() < 150 for b in bs)
+    long = "Clip to the layer below (shows only on its paint)"
+    for cls in (ElideButton, ElideCheckBox):
+        e = cls(long)
+        assert e.minimumSizeHint().width() < e.sizeHint().width() // 2
+        e.resize(90, e.sizeHint().height())
+        e.show()
+        app.processEvents()
+        assert e.text() == long and e.toolTip() == long        # the full text, always
+        e.resize(e.sizeHint().width() + 20, e.sizeHint().height())
+        app.processEvents()
+        assert e.toolTip() == ""                               # nothing cut, no tooltip added
+        e.setToolTip("Its own words")
+        e.resize(90, e.sizeHint().height())
+        app.processEvents()
+        assert e.toolTip() == "Its own words"                  # a tooltip of its own is kept
+        e.deleteLater()
+    host.deleteLater()

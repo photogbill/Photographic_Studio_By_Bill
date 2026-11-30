@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QConicalGradient, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
-from PySide6.QtWidgets import QCheckBox, QComboBox, QMenu, QSlider, QToolButton, QWidget
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QLabel, QLayout, QMenu, QPushButton, QScrollArea,
+                               QSizePolicy, QSlider, QToolButton, QVBoxLayout, QWidget)
 
 import numpy as np
 
@@ -25,13 +26,38 @@ from ...engine.paint.curves import Curve
 from .. import theme as T
 
 
-class ColourWheel(QWidget):
+class _Square:
+    """Mixed into the pickers and the curve box: at least ``MIN`` px, as tall as wide up to ``CAP`` px, so the
+    picker grows and shrinks with the panel's width and never with the labels under it (BUILD_PLAN_PAINT_WORKSPACE
+    W1: a wheel that shrank when recent colours filled in must not come back)."""
+    MIN, CAP = 150, 320
+
+    def _square_policy(self):
+        pol = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        pol.setHeightForWidth(True)
+        self.setSizePolicy(pol)
+        self.setMinimumSize(self.MIN, self.MIN)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, w):
+        return max(self.MIN, min(int(w), self.CAP))
+
+    def sizeHint(self):
+        return QSize(self.CAP, self.CAP)
+
+    def minimumSizeHint(self):
+        return QSize(self.MIN, self.MIN)
+
+
+class ColourWheel(_Square, QWidget):
     """Hue on the ring, saturation across and value down the square. Emits colour_changed((r, g, b))."""
     colour_changed = Signal(tuple)
 
     def __init__(self):
         super().__init__()
-        self.setMinimumSize(220, 220)
+        self._square_policy()
         self.h, self.s, self.v = 0.6, 0.7, 0.4
         self._drag = None
 
@@ -179,7 +205,7 @@ class TrianglePicker(ColourWheel):
         self.colour_changed.emit(self.rgb())
 
 
-class GamutPicker(QWidget):
+class GamutPicker(_Square, QWidget):
     """OKLCH: a hue strip at the bottom, lightness up and chroma across above it. The cyan line is the edge of sRGB
     (what the canvas holds), the violet one the edge of Display P3; past the cyan line the colour shown is brought
     in to sRGB at the same lightness and hue."""
@@ -188,7 +214,7 @@ class GamutPicker(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.setMinimumSize(220, 240)
+        self._square_policy()
         self.L, self.C, self.H = 0.6, 0.1, 250.0
         self._img = None
         self._img_key = None
@@ -350,13 +376,14 @@ class SwatchGrid(QWidget):
         e.ignore()
 
 
-class CurveBox(QWidget):
+class CurveBox(_Square, QWidget):
     """The pressure curve: drag the points, double-click to add one, right-click a point to remove it."""
     curve_changed = Signal(object)
 
     def __init__(self, curve: Curve | None = None):
         super().__init__()
-        self.setMinimumSize(180, 150)
+        self.CAP = 260
+        self._square_policy()
         self.curve = curve or Curve()
         self._drag = None
         self.live = None              # the current pen pressure, shown as a marker
@@ -600,3 +627,238 @@ class PenSlider(QSlider):
             e.accept()
         else:
             super().mouseReleaseEvent(e)
+
+
+# ---------------------------------------------------------------------- panels that never cut their contents (W1)
+class FlowLayout(QLayout):
+    """A row that wraps: children left to right, onto the next line when the panel is too narrow (as words in a
+    paragraph). Its minimum width is the widest single child, so a row of buttons never holds a panel wide.
+    Takes ``addWidget(w, stretch)`` like a QHBoxLayout: on each line, children with a stretch (or that like to
+    grow, such as sliders and text boxes) share what is left. ``addStretch`` and ``addSpacing`` do nothing
+    (a wrapping row has nothing to push apart)."""
+
+    def __init__(self, parent=None, spacing: int = 6):
+        super().__init__(parent)
+        self._items: list = []
+        self._stretch: list = []
+        self.setContentsMargins(0, 0, 0, 0)
+        self.setSpacing(spacing)
+
+    # the QLayout interface
+    def addItem(self, item):
+        self._items.append(item)
+        self._stretch.append(0)
+
+    def addWidget(self, w, stretch: int = 0, *_):
+        super().addWidget(w)
+        if stretch and self._items:
+            self._stretch[-1] = int(stretch)
+
+    def addStretch(self, *_):
+        pass
+
+    def addSpacing(self, *_):
+        pass
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, i):
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):
+        if 0 <= i < len(self._items):
+            self._stretch.pop(i)
+            return self._items.pop(i)
+        return None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, w):
+        return self._place(QRect(0, 0, int(w), 0), test=True)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._place(rect, test=False)
+
+    def sizeHint(self):
+        m = self.contentsMargins()
+        live = [it for it in self._items if not it.isEmpty()]
+        w = sum(it.sizeHint().width() for it in live) + self.spacing() * max(0, len(live) - 1)
+        h = max((it.sizeHint().height() for it in live), default=0)
+        return QSize(w + m.left() + m.right(), h + m.top() + m.bottom())
+
+    def minimumSize(self):
+        m = self.contentsMargins()
+        live = [it for it in self._items if not it.isEmpty()]
+        w = max((it.minimumSize().width() for it in live), default=0)
+        h = max((it.minimumSize().height() for it in live), default=0)
+        return QSize(w + m.left() + m.right(), h + m.top() + m.bottom())
+
+    def _place(self, rect, test: bool) -> int:
+        m = self.contentsMargins()
+        r = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        avail, sp = max(1, r.width()), max(0, self.spacing())
+        lines, cur, cur_w = [], [], 0
+        for it, st in zip(self._items, self._stretch):
+            if it.isEmpty():                       # hidden children take no room
+                continue
+            w = max(it.minimumSize().width(), min(it.sizeHint().width(), avail))
+            need = w if not cur else cur_w + sp + w
+            if cur and need > avail:
+                lines.append((cur, cur_w))
+                cur, need = [], w
+            if not st and it.expandingDirections() & Qt.Orientation.Horizontal:
+                st = -1                            # likes to grow: shares what is left when nothing asked to
+            cur.append((it, st, w))
+            cur_w = need
+        if cur:
+            lines.append((cur, cur_w))
+        y = r.y()
+        for line, line_w in lines:
+            h = max(it.sizeHint().height() for it, _, _ in line)
+            extra = max(0, avail - line_w)
+            asked = sum(st for _, st, _ in line if st > 0)
+            growers = [it for it, st, _ in line if st < 0]
+            x = r.x()
+            for it, st, w in line:
+                if asked:
+                    w += extra * max(st, 0) // asked
+                elif growers and st < 0:
+                    w += extra // len(growers)
+                ih = min(h, it.sizeHint().height())
+                if not test:
+                    it.setGeometry(QRect(x, y + (h - ih) // 2, w, ih))
+                x += w + sp
+            y += h + sp
+        if lines:
+            y -= sp
+        return y - rect.y() + m.bottom()
+
+
+def _elide_class(base, name: str):
+    """A button or tick box whose text shortens with "…" when the panel is narrow; the full text is its tooltip
+    then (unless it has a tooltip of its own) and ``text()`` always gives the full text."""
+
+    class Elided(base):
+        def __init__(self, text: str = "", parent=None):
+            super().__init__(parent)
+            self._full = ""
+            self._oh = 0                           # the width it needs besides its text (box, padding)
+            self._auto_tip = False
+            pol = self.sizePolicy()                # may be narrower than its full text (stock: never)
+            pol.setHorizontalPolicy(QSizePolicy.Policy.Preferred)
+            self.setSizePolicy(pol)
+            self.setText(text)
+
+        def text(self):
+            return self._full
+
+        def setText(self, text):
+            # measured here, once, with the full text in place: never asked of Qt from inside a resize
+            # (a size query there crashed PySide during a form's re-layout)
+            self._full = text or ""
+            base.setText(self, self._full)
+            self._oh = base.sizeHint(self).width() - self.fontMetrics().horizontalAdvance(self._full)
+            self._show()
+            self.updateGeometry()
+
+        def sizeHint(self):
+            s = base.sizeHint(self)
+            return QSize(self._oh + self.fontMetrics().horizontalAdvance(self._full), s.height())
+
+        def minimumSizeHint(self):
+            short = self._oh + self.fontMetrics().horizontalAdvance(self._full[:5] + "\u2026")
+            return QSize(min(self.sizeHint().width(), short), base.minimumSizeHint(self).height())
+
+        def resizeEvent(self, e):
+            base.resizeEvent(self, e)
+            self._show()
+
+        def _show(self):
+            fm = self.fontMetrics()
+            full = self._full
+            avail = self.width() - self._oh
+            shown = full if fm.horizontalAdvance(full) <= avail else \
+                fm.elidedText(full, Qt.TextElideMode.ElideRight, max(0, avail))
+            if shown != base.text(self):
+                base.setText(self, shown)
+            if shown != full and not self.toolTip():
+                base.setToolTip(self, full)
+                self._auto_tip = True
+            elif shown == full and self._auto_tip:
+                base.setToolTip(self, "")
+                self._auto_tip = False
+
+        def setToolTip(self, tip):
+            self._auto_tip = False
+            base.setToolTip(self, tip)
+
+    Elided.__name__ = Elided.__qualname__ = name
+    return Elided
+
+
+ElideButton = _elide_class(QPushButton, "ElideButton")
+ElideCheckBox = _elide_class(QCheckBox, "ElideCheckBox")
+
+
+def _combo_tips(cb):
+    """Each item's full text as its tooltip, unless it has one already (the box itself may be shortened)."""
+    for i in range(cb.count()):
+        if not cb.itemData(i, Qt.ItemDataRole.ToolTipRole):
+            cb.setItemData(i, cb.itemText(i), Qt.ItemDataRole.ToolTipRole)
+
+
+class PanelColumn(QVBoxLayout):
+    """A panel's column. Its minimum height is what its contents need at its present width (wrapped rows,
+    square pickers), so the panel's scroll area scrolls instead of squeezing what is in it. Qt's scroll area
+    sizes a panel from its plain minimum, which knows nothing of wrapping: when recent colours filled in, the
+    colour wheel was squeezed flat (W1)."""
+
+    def minimumSize(self):
+        m = super().minimumSize()
+        pw = self.parentWidget()
+        if pw is not None and pw.width() > 0 and self.hasHeightForWidth():
+            m.setHeight(max(m.height(), self.heightForWidth(pw.contentsRect().width())))
+        return m
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        if getattr(self, "_fitting", False) or not self.hasHeightForWidth():
+            return
+        need = self.totalHeightForWidth(rect.width())
+        if need <= rect.height():
+            return
+        # laid out shorter than its contents need (they grew): Qt's scroll area re-reads a panel's height only
+        # when the scroll area itself is resized, so the panel takes its new height here, before it is drawn
+        pw = self.parentWidget()
+        vp = pw.parentWidget() if pw is not None else None
+        sa = vp.parentWidget() if vp is not None else None
+        if isinstance(sa, QScrollArea) and sa.widget() is pw and sa.widgetResizable():
+            self._fitting = True
+            try:
+                pw.resize(pw.width(), need)
+            finally:
+                self._fitting = False
+
+
+def fit_narrow(root):
+    """Make one panel narrow-proof (W1): forms put a long label above its field, drop-downs shorten to their
+    current text, labels wrap. Labels marked ``keep_line`` (a slider's name and number) stay on one line."""
+    for f in root.findChildren(QFormLayout):
+        f.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        f.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+    for cb in root.findChildren(QComboBox):
+        cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        cb.setMinimumContentsLength(6)
+        _combo_tips(cb)
+        cb.model().rowsInserted.connect(lambda *_, cb=cb: _combo_tips(cb))
+    for lb in root.findChildren(QLabel):
+        if lb.property("keep_line") or (lb.pixmap() is not None and not lb.pixmap().isNull()) or \
+                type(lb) is not QLabel:
+            continue
+        lb.setWordWrap(True)

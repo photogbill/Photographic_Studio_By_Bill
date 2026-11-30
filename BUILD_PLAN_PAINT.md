@@ -572,9 +572,80 @@ Honest scope: Krita is free, runs on her PC and has twenty years in it. Section 
 Paint usable. What can be ours and not Krita's stays as planned: pigment mixing, the watercolour and bristle
 models (P3) and the photo side (P10).
 
+## B. What the loved painting programs do, and what Paint takes from each (2026-11-30)
+
+Bill, 2026-11-30: research the best digital painting software, not just Krita, and take refinements from it;
+make every panel detachable and movable with support for several monitors, and add a full-screen canvas mode.
+His painter (second report, 0.1.21): narrowed side panels cut their contents off; "one important thing in art
+software is a workspace you can rearrange"; she names Paint Tool SAI as the simple program done well.
+
+Read for this: Clip Studio Paint's manual (Interface: Palettes, Command Bar, Quick Access, Register workspace;
+Adjusting pen pressure), Rebelle 8's manual (Menu Bar, Brushes panel, Oil & Acrylic properties, Mixing Palette,
+Tablet preferences), PaintTool SAI's help (common brush parameters, Water Color tool), Krita's manual (workspaces,
+pop-up palette, "coming from SAI"), reviews, and artists' threads (Krita Artists, Tapas). Not read: Bill's PDF (it
+did not arrive), Procreate's handbook, Photoshop, video tutorials. Nothing below was tried in the programs
+themselves.
+
+### B.1 What each is loved for
+
+- **SAI**: speed first (no lag, large canvases stay quick), few tools, and a brush that mixes with the paint under
+  it as you paint. Its brush has three plain sliders for that: Blending (how much canvas colour enters the
+  stroke), Dilution (thinned with water, more see-through), Persistence (how far the picked-up colour trails),
+  plus Keep Opacity. Pressure is three tick boxes: density, size, blend. The stabilizer and a hotkey are kept
+  **per brush** (Krita's own page lists both as things SAI has and Krita lacks, with a mixing panel). People
+  forgive SAI no text, no perspective, no CMYK.
+- **Clip Studio Paint**: made for drawing, not photos. Palettes dock left, right and below, float, stack as tabs,
+  fold to a strip of icons that open as pop-ups, lock in place, and pin to the edge of a second monitor; Tab
+  hides them all. A workspace (palette layout, shortcuts, command bar) is registered under a name and switched
+  from the Window menu. The command bar and a Quick Access palette hold any tool, command, saved action or
+  colour as buttons, in sets. The tool property palette shows only the settings the artist chose to show. A pen
+  pressure wizard runs on first start: draw, it fits itself, then "Stronger" / "Lighter" and a graph. Artists'
+  words: the interface fits the workflow instead of the other way round; minimal sliders; brushes that use both
+  colours; a watercolour edge.
+- **Rebelle**: the real-media leader (Windows and macOS only). Every panel has its own key; Tab is "tablet mode"
+  (panels hidden); Lock Panels; import / export / reset layout; greyscale on G; stay on top; full screen. An oil
+  brush shows three sliders (Size, Loading, Oiliness), the rest hidden until asked for. Its modes sit on the
+  number keys: Paint, Paint & Mix, Paint & Blend, Blend, Erase; in the two middle ones a light touch mixes or
+  blends and a firm one paints. Dirty Brush keeps what the brush last touched. Brush list: picture, stroke, or
+  name; groups; Favourites are independent copies; the last 20 brushes of the painting. A Mixing Palette panel to
+  mix colours before they go on the canvas. Pen: position smoothing and pressure smoothing are separate, plus
+  soft-to-firm and a curve. Its undo stops at 30 steps (ours does not).
+- **Krita**: dockers in any arrangement saved as workspaces; the pop-up palette (brushes of one tag, colours,
+  zoom, mirror, canvas-only); canvas-only settings choose what stays and keep their own docker arrangement.
+- **Procreate**: almost nothing on screen but the painting; pinned brushes and a few saved size / opacity
+  settings; the price is that features are hard to find.
+
+### B.2 Refinements for Paint, in order
+
+1. **Docks, done properly (replaces the two fixed sides):** panels dock left, right and below, float, stack as
+   tabs, fold to an icon strip with pop-ups, and can sit on a second monitor; Lock panels; a Window menu with
+   every panel and its key; named workspaces (panel layout, keys, the bar) with "Painter", "Compact" and
+   "Reset"; import / export. **Each panel's least width comes from its contents, and contents reflow** (rows
+   wrap, labels elide, sliders shrink): nothing is ever cut off. This is her top fault and Bill's promise.
+2. **Canvas-only that remembers:** Tab hides everything; a setting says what stays (for example the colour
+   panel, floating); that arrangement is kept apart from the normal one; one "Focus" key does Tab and full
+   screen together.
+3. **Blending in the main brushes (the reason SAI and Clip Studio are loved):** every paint brush gets Blending,
+   Dilution and Persistence beside Size and Opacity, and the five modes on keys 1-5 with a light touch blending
+   and a firm one painting. The engine has the parts (smudge length, colour rate, pigment mixing); this is
+   wiring and tuning, with her.
+4. **Few sliders, chosen by the painter:** tool options show three or four; "more" lists the rest and ticks say
+   which stay.
+5. **Per brush:** smoothing kept with the brush, and a key of its own.
+6. **A bar she can change, and a quick set:** any tool, command, brush or colour as a button; sets.
+7. **Brush list:** favourites as independent copies, a recent row, picture / stroke / name as she likes.
+8. **Pen setup:** offered at first start; "Stronger" / "Lighter" buttons after the measuring; pressure smoothing
+   apart from line smoothing.
+9. **A mixing palette panel:** a scratch area using our pigment mixing (Rebelle and SAI have one, Krita does not).
+10. **Right click picks a colour** as an option beside the pop-up palette (the SAI habit).
+11. Later: a second colour in brushes, a watercolour edge, stay on top, view at print size.
+
+What stays ours: pigment mixing, the watercolour and bristle models, and the photo side, on Linux, where Rebelle
+does not run.
+
 ## Order (M)
 
-**First: section A (2026-11-29).** Then:
+**First: section A (2026-11-29), then B.2 from its item 1 (2026-11-30).** Then:
 P0 → P1 → P2 (smudge, pigment, MyPaint first) → P3 → P4 → P5 → P6 → P10 → P7 → P8 → P9. P0 and P1 are the
 first one or two sessions; each later part is one to three sessions. Every session: tests, a `NEXT_UPDATE.md`
 line for each part, a Status note here.
@@ -837,3 +908,8 @@ line for each part, a Status note here.
   brush size. **Still not done, and why:** imports that carry texture and settings (no real .abr / .kpp / bundle
   file has ever been tried: it needs her files, not another blind reader); the starter set tuned (needs her pen);
   a non-linear Size slider; pen drag-scroll in the panels; free docks.
+- **2026-11-30 (her second report, 0.1.21; Bill: research the best painting programs):** narrowed panels cut
+  their contents (the splitter's least width was set by hand at 270 px, not from the contents, and the contents do
+  not reflow): not fixed yet. The research and the ordered refinements are in **section B**; B.2 item 1 (docks,
+  workspaces, contents that reflow) is the next build. Nothing built in this session.
+- 2026-11-30: section B.2 is written out as a phased build plan for Opus in `BUILD_PLAN_PAINT_WORKSPACE.md` (W1 to W7).

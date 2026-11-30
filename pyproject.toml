@@ -26,7 +26,8 @@ requires = [
     "tifffile>=2023.7.10",
     "Pillow>=10.0",
     "exifread>=3.0",
-    "PySide6-Essentials>=6.6",
+    "PySide6-Essentials>=6.6,!=6.12.0; python_version < '3.12'",   # PYSIDE-3474: 6.12.0 crashes on 3.10/3.11
+    "PySide6-Essentials>=6.6; python_version >= '3.12'",
 ]
 
 [tool.briefcase.app.photographic_studio.windows]
