@@ -2,6 +2,12 @@
 
 Newest first. Written by tools/whats_new.py from docs/NEXT_UPDATE.md each time Release.bat makes an update.
 
+## 0.1.22 (2026-11-30)
+
+- Fixed: the Studio could close by itself without warning on computers where it runs on Python 3.10 or 3.11, since the PySide6 6.12.0 update. At its next start the Studio puts in a version of PySide6 that does not have the fault.
+- New: Paint's side panels can be made as narrow as about 190 pixels and nothing in them gets cut off: rows of buttons wrap onto a second line, long names end in "…" (hold the pointer over one to read it all), and the colour wheel grows and shrinks with the panel.
+- Fixed: the colour wheel no longer gets squashed when recent colours fill in. A panel that grows taller scrolls instead.
+
 ## 0.1.21 (2026-11-29)
 
 - New: Paint shows a small pressure bar in the corner of the canvas. It fills as you press the pen, so you can see at a glance that your tablet's pressure reaches Paint (amber: the pen is seen but its pressure is not arriving; grey: a mouse). Switch it off in the Tablet check tab.
