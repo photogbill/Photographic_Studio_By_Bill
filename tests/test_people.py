@@ -129,9 +129,11 @@ def test_runner_matches_reference_on_the_parts_model():
 
 
 def test_runner_matches_reference_on_the_hair_model():
-    """The optional hair model (MediaPipe's own max-pooling-with-indices and unpooling layers). The reference sum is
-    our runner's; on this input it agrees with Google's MediaPipe ImageSegmenter to 0.0002 on average (99% of
-    pixels within 0.005), checked on the build machine with the fourth input channel (the hair prior) at zero."""
+    """The optional hair model (MediaPipe's own max-pooling-with-indices and unpooling layers). The references are
+    Google's MediaPipe ImageSegmenter (0.10.32) on this input, hair confidence: its mean, its share above one half
+    and its means over a 4 x 4 grid. Our runner agrees to 0.0004 per pixel on average (2026-12-18). The test used
+    to check the sum of the raw outputs, but a two-class softmax fixes only the difference of the two outputs, so
+    that sum is not something MediaPipe pins down; the probability is what the Studio uses."""
     pp = _have_models()
     if not pp.hair_available():
         pytest.skip("hair model not downloaded")
@@ -143,7 +145,15 @@ def test_runner_matches_reference_on_the_hair_model():
     x = np.concatenate([u8 / 255.0, np.zeros((512, 512, 1))], -1)[None].astype(np.float32)
     v = next(iter(Model(os.path.join(pp.model_dir(), pp.HAIR))(x).values()))
     assert v.shape == (1, 512, 512, 2)
-    assert math.isclose(float(v.astype(np.float64).sum()), 4733.0717, rel_tol=1e-5)
+    v = v[0].astype(np.float64)
+    e = np.exp(v - v.max(-1, keepdims=True))
+    hair = e[..., 1] / e.sum(-1)
+    assert abs(hair.mean() - 0.152777) < 0.0005, hair.mean()
+    assert abs((hair > 0.5).mean() - 0.11876) < 0.002, (hair > 0.5).mean()
+    grid = np.array([[0.0771, 0.4058, 0.2158, 0.0429], [0.0512, 0.2152, 0.0229, 0.0268],
+                     [0.0844, 0.5831, 0.3089, 0.1469], [0.0431, 0.1221, 0.0639, 0.0343]])
+    ours = hair.reshape(4, 128, 4, 128).mean((1, 3))
+    assert np.abs(ours - grid).max() < 0.004, np.round(ours, 4)
 
 
 def test_parts_from_the_parts_model_labels():

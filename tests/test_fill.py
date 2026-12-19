@@ -80,7 +80,7 @@ def test_fill_says_when_lama_is_missing(monkeypatch):
     img, _ = _scene(64, 96)
     hole = _hole(64, 96, 32, 48, 8)
     _, rep = fl.fill(img, hole, method="auto", seed=0)
-    assert "PatchMatch" in rep["text"] and "Convert Models.bat" in rep["text"]
+    assert "PatchMatch" in rep["text"] and "Optional features" in rep["text"]      # a button, never a .bat
     assert set(fl.METHODS) == {"auto", "lama", "patchmatch"}
     for m in fl.METHODS.values():
         assert m["best"] and m["weak"]

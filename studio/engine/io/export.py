@@ -390,11 +390,14 @@ def is_own_export(path: str) -> bool:
                 if len(head) < 20 or head[:4] != b"glTF":
                     return False
                 n = struct.unpack("<I", head[12:16])[0]
-                if n > (8 << 20):
+                if n > (64 << 20):
                     return False
                 import json
                 d = json.loads(fh.read(n).decode("utf-8"))
-            return str(d.get("asset", {}).get("generator", "")).startswith(OWN_MARK)
+            ex = d.get("extras") if isinstance(d.get("extras"), dict) else {}
+            touched = ex.get("studio_figure") if isinstance(ex.get("studio_figure"), dict) else {}
+            return (str(d.get("asset", {}).get("generator", "")).startswith(OWN_MARK)       # made by the Studio
+                    or str(touched.get("written_by", "")).startswith(OWN_MARK))         # a figure it touched up
         if low.endswith((".obj", ".mtl", ".ply")):  # text headers: "# Photographic Studio By Bill" / "comment ..."
             with open(path, "rb") as fh:
                 return OWN_MARK.encode() in fh.read(256)

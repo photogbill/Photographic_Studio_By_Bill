@@ -1,0 +1,22 @@
+{
+  "id": "20261211-193029-d71210",
+  "title": "P.0 cut-out, SAM Large (section P bench)",
+  "argv": [
+    "cutout",
+    "D:\\RPG_Forge\\out\\20261211-171403-pw_madam_artuni-cdb9\\01_render\\render_2.png",
+    "--out=D:\\Analyst_Toolkit\\Photographic Denoiser\\outputs\\p_bench\\large",
+    "--person=person",
+    "--model=large",
+    "--make=both"
+  ],
+  "state": "done",
+  "added": "2026-12-11 19:30:29",
+  "seq": 1797035429.8154023,
+  "started": "2026-12-11 19:30:31",
+  "pid": 121784,
+  "finished": "2026-12-11 19:33:05",
+  "seconds": 153.6,
+  "exit": 0,
+  "ok": true,
+  "outputs": 2
+}

@@ -1,0 +1,20 @@
+{
+  "id": "20261218-182808-99f6c0",
+  "title": "probe skin measure glb",
+  "argv": [
+    "skin",
+    "measure",
+    "D:\\Polysmith\\work\\full_raven_3\\stages\\40_person_deliver\\model.glb",
+    "--out=D:\\Polysmith\\local\\tmp\\buildg\\probe"
+  ],
+  "state": "done",
+  "added": "2026-12-18 18:28:08",
+  "seq": 1797636488.1958373,
+  "started": "2026-12-18 18:28:34",
+  "pid": 38356,
+  "finished": "2026-12-18 18:28:55",
+  "seconds": 20.8,
+  "exit": 0,
+  "ok": true,
+  "outputs": 0
+}

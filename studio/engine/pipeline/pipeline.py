@@ -1121,18 +1121,61 @@ def sam_features(image: Image, edit: Edit, size: str):
     return res
 
 
-def sam_bitmap(image: Image, edit: Edit, fg: list, bg: list | None, size: str) -> np.ndarray:
-    """SAM 2.1's outline of the thing under the clicks (S-frame fractions), as a soft uint8 bitmap in the S frame."""
+def sam_bitmap(image: Image, edit: Edit, fg: list, bg: list | None, size: str, box=None) -> np.ndarray:
+    """SAM 2.1's outline of the thing under the clicks (S-frame fractions), as a soft uint8 bitmap in the S frame.
+    ``box``: optional (x0, y0, x1, y1) S-frame fractions round the thing."""
     from ..local import sam
     feats, w, h = sam_features(image, edit, size)
     t = __import__("time").perf_counter()
-    logits, score = sam.decode(feats, size, fg, bg or [])
+    logits, score = sam.decode(feats, size, fg, bg or [], box)
     _, _, cw, ch = image.raw.crop
     k = min(1.0, 2048.0 / max(cw, ch))                       # the outline kept at up to 2048 px (soft edge)
     bm = sam.bitmap(logits, max(16, round(ch * k)), max(16, round(cw * k)))
     log.info("SAM 2.1 %s outline: %d+%d clicks, score %.2f, %.1f%% of the photo, %.0f ms", size, len(fg),
              len(bg or []), score, 100.0 * float((bm > 127).mean()), (__import__("time").perf_counter() - t) * 1e3)
     return bm
+
+
+def person_sam(image: Image, edit: Edit, shape: dict, size: str) -> dict:
+    """SAM 2.1 prompted from a Person shape's body points (local/cutout.py: pose_prompts), for a decided cut-out:
+    {"w", "h", "data", "model", "prompts"}, the outline in the S frame."""
+    from ..local import cutout as cx
+    from ..local import masks as mk
+    fg, bg, box = cx.pose_prompts(shape, shape.get("who", "largest"))
+    with slog.stage("cutout.sam", log, model=size, fg=len(fg), bg=len(bg)):
+        bm = sam_bitmap(image, edit, fg, bg, size, box)
+    return {"w": int(bm.shape[1]), "h": int(bm.shape[0]), "data": mk.encode_bitmap(bm), "model": f"sam2.1-{size}",
+            "prompts": {"fg": fg, "bg": bg, "box": box}}
+
+
+def person_cutout(image: Image, edit: Edit, model: str | None = None, edge: str = "guided", who: str = "largest",
+                  scale: float = 1.0, decontaminate: bool = True, shape: dict | None = None) -> dict | None:
+    """A decided cut-out of the person (local/cutout.py, BUILD_PLAN_PORTRAIT.md P) for the Studio's Cut out window
+    and the command line: {"shape" (the Person shape with "decide", reusable), "alpha" (h, w), "rgb" (display-referred
+    linear ProPhoto, the subject's own colour in the edge when ``decontaminate``), "report", "maps"}. None when
+    nobody is found. ``model``: "tiny" / "large" (SAM 2.1 prompted from the pose) or None (the classic finders)."""
+    from ..local import cutout as cx
+    if shape is None:
+        found = find_people(image, edit, cutout=True)
+        if found is None:
+            return None
+        shape = dict(found, part="person", op="add", decide=True, who=who, edge=edge)
+        if model:
+            shape["sam"] = person_sam(image, edit, shape, model)
+    e = Edit.from_dict(edit.to_dict())
+    e.masks = list(e.masks or []) + [{"name": "cutout", "enabled": True, "invert": False, "opacity": 100,
+                                      "adjust": {}, "shapes": [dict(shape, op="add")]}]
+    e.composite = None
+    cx._LAST.rep = cx._LAST.maps = None
+    alpha = np.clip(render_mask(image, e, len(e.masks) - 1, scale), 0.0, 1.0).astype(np.float32)
+    rep, maps = cx.last_report(), cx.last_maps()
+    rgb = render(image, edit, scale=scale) if scale < 1.0 else render(image, edit)
+    if rgb.shape[:2] != alpha.shape:
+        alpha = np.clip(resize(np.ascontiguousarray(alpha[..., None].repeat(3, 2)), rgb.shape[1],
+                               rgb.shape[0])[..., 0], 0.0, 1.0)
+    if decontaminate:
+        rgb = cx.foreground(np.clip(rgb, 0.0, 1.0), alpha)
+    return {"shape": shape, "alpha": alpha, "rgb": rgb, "report": rep, "maps": maps}
 
 
 def colour_match_solve(image: Image, edit: Edit, ref_image: Image, ref_edit: Edit | None = None,
@@ -3301,9 +3344,10 @@ def shape_up(image: Image, edit: Edit, u: float, v: float) -> list:
 
 
 # ------------------------------------------------------------------------------------------ people (local/people.py)
-def find_people(image: Image, edit: Edit, size: int = 640) -> dict | None:
+def find_people(image: Image, edit: Edit, size: int = 640, cutout: bool = False) -> dict | None:
     """'Select a person': a Person mask shape for everyone in the photo (person mask on a small grid of the S frame,
-    33 body points per person, the face outlines from Find faces). None when nobody is found."""
+    33 body points per person, the face outlines from Find faces). None when nobody is found. ``cutout``: also keep
+    each finder's own map ("sources", "source_w"), for a cut-out that decides by agreement (local/cutout.py)."""
     from ..local import faces as fz
     from ..local import masks as mk
     from ..local import people as pp
@@ -3362,6 +3406,13 @@ def find_people(image: Image, edit: Edit, size: int = 640) -> dict | None:
             v = map_coordinates(res["classes"][..., i], [fy, fx], order=1, mode="nearest")
             shape["classes"][name] = mk.encode_bitmap(np.clip(v * 255.0 + 0.5, 0, 255).astype(np.uint8))
         log.info("people: parts labelled by the multiclass model")
+    if cutout and res.get("sources"):                  # each finder's own map, on the same grid (section P.4)
+        def grid(a):
+            v = map_coordinates(a, [(np.asarray(yd) + 0.5) * k - 0.5, (np.asarray(xd) + 0.5) * k - 0.5], order=1,
+                                mode="nearest")
+            return mk.encode_bitmap(np.clip(v * 255.0 + 0.5, 0, 255).astype(np.uint8))
+        shape["sources"] = {n: grid(a) for n, a in res["sources"].items()}
+        shape["source_w"] = {n: grid(a) for n, a in (res.get("source_w") or {}).items()}
     from ..local import people as pp2
     if pp2.hair_available() and res["people"]:
         shape["hair_maps"] = _hair_maps(image, edit, res["people"], img.shape[1], img.shape[0], k)

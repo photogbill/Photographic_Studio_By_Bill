@@ -1,0 +1,19 @@
+{
+  "id": "20261218-182808-e81a97",
+  "title": "probe figure measure dancer",
+  "argv": [
+    "figure",
+    "measure",
+    "D:\\Polysmith\\work\\full_raven_3\\stages\\40_person_deliver\\model.glb"
+  ],
+  "state": "done",
+  "added": "2026-12-18 18:28:08",
+  "seq": 1797636488.1757889,
+  "started": "2026-12-18 18:28:27",
+  "pid": 70612,
+  "finished": "2026-12-18 18:28:33",
+  "seconds": 6.8,
+  "exit": 0,
+  "ok": true,
+  "outputs": 0
+}

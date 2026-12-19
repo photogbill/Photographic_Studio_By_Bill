@@ -1,0 +1,22 @@
+{
+  "id": "20261218-182808-597def",
+  "title": "probe figure diet dancer",
+  "argv": [
+    "figure",
+    "diet",
+    "D:\\Polysmith\\work\\full_raven_3\\stages\\40_person_deliver\\model.glb",
+    "--budget-mb=512",
+    "--budget-of=memory",
+    "--out=D:\\Polysmith\\local\\tmp\\buildg\\probe"
+  ],
+  "state": "done",
+  "added": "2026-12-18 18:28:08",
+  "seq": 1797636488.155741,
+  "started": "2026-12-18 18:28:20",
+  "pid": 63872,
+  "finished": "2026-12-18 18:28:26",
+  "seconds": 6.9,
+  "exit": 0,
+  "ok": true,
+  "outputs": 1
+}

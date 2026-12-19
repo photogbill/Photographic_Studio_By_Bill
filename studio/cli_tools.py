@@ -47,6 +47,7 @@ from . import __version__, log as slog, paths
 log = slog.get("cli.tools")
 
 PROGRESS = None                 # set by the MCP server for one call: a function given each progress line
+CALLER = None                   # "claude" while the MCP server runs a call (who made a figure edit)
 RECIPE_MARK = "studio_recipe"
 PROFILE_MARK = "studio_look_profile"
 
@@ -689,8 +690,8 @@ def depth_display(image, edit, scale: float = 1.0) -> np.ndarray:
     from .engine.pipeline.edit import Edit
     from .engine.pipeline.pipeline import depth_shape, render_mask
     if not dp.available():
-        raise NotInstalled("the depth model is not installed (models/depth/depth_anything_v2_small.npz: run "
-                           "Convert Models.bat)")
+        raise NotInstalled("the depth model is not installed (the Studio's Optional features, or: features "
+                           "install depth)")
     shp = depth_shape(image, edit)
     shp["raw"] = True
     e = Edit.from_dict(edit.to_dict())
@@ -840,21 +841,30 @@ def cutout_shapes(a, img, edit, run: Run) -> list:
     from . import engine
     shapes = []
     if a.person:
-        shp = engine.find_people(img, edit)
+        decide = person_decides(a)
+        shp = engine.find_people(img, edit, cutout=decide)
         if shp is None:
             raise NotPossible("nobody was found in this picture")
-        shapes.append(dict(shp, part=a.person))
+        shp = dict(shp, part=a.person)
+        if decide:                                        # a cut-out that decides (BUILD_PLAN_PORTRAIT.md P)
+            shp.update(decide=True, who=a.who, edge=a.edge, hair_gaps=a.hair_gaps, graph_cut=bool(a.graph_cut))
+            model = person_model(a)
+            if model:
+                shp["sam"] = engine.person_sam(img, edit, shp, model)
+                run.note(f"the edge band was decided by SAM 2.1 {model.capitalize()}, prompted from the body points")
+        shapes.append(shp)
     if a.click and not getattr(a, "depth_measured", False):
         def to_s(p):
             xs, ys = engine.view_to_s(img, edit, p[0], p[1])
             return [float(xs), float(ys)]
         fg = [to_s(_pt(p)) for p in a.click]
         bg = [to_s(_pt(p)) for p in (a.avoid or [])]
-        model = None if a.model == "classic" else a.model
+        model = None if a.model in (None, "classic") else a.model
         if model:
             from .engine.local import sam
             if not sam.available(model):
-                raise NotInstalled(f"the {model} object model is not installed (models/sam: Convert Models.bat); "
+                raise NotInstalled(f"the {model} object model is not installed (the Studio's Optional features, or: "
+                                   f"features install sam-{model}); "
                                    f"--model classic needs no model")
         shapes.append(engine.object_mask(img, edit, fg, bg, model=model))
     if getattr(a, "depth_measured", False):
@@ -870,7 +880,8 @@ def cutout_shapes(a, img, edit, run: Run) -> list:
         lo, hi = _nums(a.depth_range, 2, "--depth-range")
         from .engine.local import depth as dp
         if not dp.available():
-            raise NotInstalled("the depth model is not installed (models/depth: run Convert Models.bat)")
+            raise NotInstalled("the depth model is not installed (the Studio's Optional features, or: features install "
+                               "depth)")
         shapes.append(engine.depth_shape(img, edit, lo, hi, a.soft))
     if a.luminance:
         lo, hi = _nums(a.luminance, 2, "--luminance")
@@ -898,9 +909,31 @@ def cutout_shapes(a, img, edit, run: Run) -> list:
     return shapes
 
 
+def person_decides(a) -> bool:
+    """--person (the whole person) is a decided cut-out unless --probability asks for the old soft map."""
+    return a.person == "person" and not getattr(a, "probability", False)
+
+
+def person_model(a) -> str | None:
+    """SAM for --person: --model tiny | large | classic; by default Tiny when installed (four times faster than
+    Large and nearly the same on a portrait, measured 2026-12-11), else Large, else the classic finders."""
+    from .engine.local import sam
+    pref = getattr(a, "model", None)
+    if pref == "classic":
+        return None
+    if pref in ("tiny", "large"):
+        if not sam.available(pref):
+            raise NotInstalled(f"SAM 2.1 {pref.capitalize()} is not installed (the Studio's Optional features, or: "
+                               f"features install sam-{pref}); --model classic needs no model")
+        return pref
+    have = sam.installed()
+    return "tiny" if "tiny" in have else ("large" if "large" in have else None)
+
+
 def cmd_cutout(a, run: Run) -> None:
     from . import engine
     from .engine.io.export import EXT
+    from .engine.local import cutout as cx
     from .engine.pipeline.edit import Edit
 
     def work(img, f):
@@ -915,7 +948,9 @@ def cmd_cutout(a, run: Run) -> None:
                                           "opacity": 100, "adjust": {},
                                           "shapes": cutout_shapes(a, img, edit, run)}]
         e.composite = None
+        cx._LAST.rep = cx._LAST.maps = None
         alpha = np.clip(engine.render_mask(img, e, len(e.masks) - 1, s), 0.0, 1.0)
+        rep = cx.last_report() if person_decides(a) else None
         if a.feather > 0:
             from scipy.ndimage import gaussian_filter
             alpha = gaussian_filter(alpha, a.feather * s)
@@ -923,6 +958,22 @@ def cmd_cutout(a, run: Run) -> None:
             alpha = _smooth((alpha - a.hard + 0.5 * a.hard_width) / max(a.hard_width, 1e-4))
         common = dict(input=f, width=int(alpha.shape[1]), height=int(alpha.shape[0]),
                       coverage=round(float(alpha.mean()), 4))
+        if rep:                                           # what the decision found (P.7, P.9)
+            common.update(method=rep["method"], edge=rep["edge"], band_share=rep["band_share"],
+                          envelope_coverage=rep["envelope_coverage"], warnings=list(rep["warnings"]))
+            for w in rep["warnings"] + rep.get("notes", []):
+                run.note(f"{os.path.basename(f)}: {w}")
+            run.say(f"      cut-out: {rep['method']}, edge {rep['edge']}, kept {rep['coverage']:.1%}, band "
+                    f"{rep['band_share']:.1%} of the subject")
+        if a.make == "trimap":
+            maps = cx.last_maps()
+            if not maps:
+                raise Usage("--make trimap is for --person (the decided cut-out)")
+            tri = np.where(maps["fg"], 255, np.where(maps["bg"], 0, 128)).astype(np.uint8)
+            p = target(run, a, f, spec, "Trimap", ".png")
+            write_png_any(p, tri)
+            run.output(output=p, kind="trimap", levels="0 background, 128 band, 255 person", **common)
+            return
         if a.make in ("mask", "both"):
             p = target(run, a, f, spec, "Mask", ".png")
             write_png_any(p, np.rint(alpha * 65535.0).astype(np.uint16))
@@ -931,6 +982,8 @@ def cmd_cutout(a, run: Run) -> None:
             rgb = render_out(img, edit, spec, s)
             if rgb.shape[:2] != alpha.shape:
                 alpha = _resize(alpha, rgb.shape[1], rgb.shape[0])
+            if rep and a.decontaminate:                   # the subject's own colour in the band, not the background's
+                rgb = cx.foreground(np.clip(rgb, 0.0, 1.0), alpha)
             p = target(run, a, f, spec, "Cutout", EXT[spec.format])
             write_rgba(p, rgb, alpha, spec, engine.export_metadata(img, edit))
             run.output(output=p, kind="cutout", alpha="straight", **common)
@@ -1716,6 +1769,12 @@ def schema() -> dict:
                  "then what is measured on the picture (--fix-lens, negative, infrared), then --match.",
         "settings": settings,
         "groups": groups,
+        "check": _check_schema(),
+        "skin": {"actions": list(SKIN_ACTIONS), "makes": list(SKIN_MAKES),
+                 "limits": {"still": dict(__import__("studio.engine.check.skintone", fromlist=["x"]).LIMITS),
+                            "picture": dict(__import__("studio.engine.check.skintone", fromlist=["x"]).LIMITS_PICTURE)},
+                 "about": "estimated (amber); best on raws and soft light, weak on processed JPEGs, make-up, coloured "
+                          "light, beards"},
         "tools": {
             "relight": dict(relight.DEFAULTS, about="amount 0..100; azimuth degrees (0 = from the right, 90 = "
                             "from above); elevation degrees above the picture plane; soft 0..100"),
@@ -1798,6 +1857,16 @@ def schema() -> dict:
     }
 
 
+def _check_schema() -> dict:
+    from .engine.check import common as CC, picture as CP, pose as CO, render as CR
+    return {"about": "check picture | pose | render: verdict pass / redo / look with reasons; numbers say measured "
+                     "(cyan) or estimated (amber); a redo needs two measures that agree (BUILD_PLAN_CHECK.md)",
+            "limits": {"picture": dict(CP.LIMITS, **CC.SAME_LIMITS), "pose": dict(CO.LIMITS, **CC.SAME_LIMITS),
+                       "render": dict(CR.LIMITS)},
+            "brief": {k: v for k, v in CP.BRIEF_KEYS.items()} | {"hair": "short | long | any"},
+            "methods": {"picture": CP.METHOD, "pose": CO.METHOD, "render": CR.METHOD}}
+
+
 def _model():
     from .engine.scan import model as MD
     return MD
@@ -1826,6 +1895,831 @@ def cmd_schema(a, run: Run) -> None:
 def cmd_looks(a, run: Run) -> None:
     from .engine.presets import looks
     run.res["data"] = plain(looks.list_looks(), True)
+
+
+def cmd_features(a, run: Run) -> None:
+    """Optional features (engine/features.py): ``features list``; ``features install ID`` downloads, converts and
+    checks one model the Studio does not ship (sam-large, sam-tiny, lama, depth)."""
+    from .engine import features as fx
+    if a.action == "list":
+        run.res["data"] = plain(fx.listing(), True)
+        return
+    if not a.id:
+        raise Usage("features install: say which (" + ", ".join(fx.BY_ID) + ")")
+    try:
+        st = fx.install(a.id, say=run.say)
+    except fx.FeatureError as e:
+        raise NotPossible(str(e)) from None
+    run.res["data"] = {"id": a.id, "status": st}
+
+
+# ====================================================================================================== figure
+FIGURE_ACTIONS = ("info", "regions", "measure", "check", "edit", "undo", "redo", "replay", "stills", "export",
+                  "diet", "mend")
+FIGURE_TOOLS = ("grab", "smooth", "inflate", "length", "width", "proportion", "eyes", "eye_colour", "cover", "heal",
+                "clone", "soften", "blend_line", "even_seams", "turn", "pose_match", "close_seam", "relax", "hem", "heal_auto", "symmetry", "mass", "fit_outline", "decast", "skin_match")
+
+
+def _floats(text, n: int | None, what: str) -> list:
+    try:
+        v = [float(x) for x in str(text).replace(";", ",").split(",") if x.strip()]
+    except ValueError:
+        raise Usage(f"--{what}: numbers separated by commas (got {text!r})") from None
+    if n is not None and len(v) != n:
+        raise Usage(f"--{what}: {n} numbers (got {text!r})")
+    return v
+
+
+def figure_step(a) -> dict:
+    """The step a `figure edit` command line asks for (the same JSON the edit list keeps)."""
+    if a.step:
+        try:
+            st = json.loads(a.step) if a.step.strip().startswith("{") else json.load(open(a.step, encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise Usage(f"--step: a step as JSON ({e})") from None
+        if not isinstance(st, dict) or "tool" not in st:
+            raise Usage('--step: {"tool": ..., "place": {...}, "numbers": {...}}')
+        return {"tool": st["tool"], "place": st.get("place") or {}, "numbers": st.get("numbers") or {}}
+    if not a.tool:
+        raise Usage("figure edit: say which --tool (grab, smooth, inflate, length, width, heal, clone, soften, "
+                    "blend_line), or give the whole --step as JSON")
+    place, numbers = {}, {}
+    if a.region:
+        place["region"] = a.region
+    if a.side:
+        place["side"] = a.side
+    if a.at:
+        place["at"] = _floats(a.at, 3, "at")
+    if a.path:
+        pts = [p for p in a.path.split(";") if p.strip()]
+        place["path"] = [_floats(p, 3, "path") for p in pts]
+    if a.source:
+        place["source"] = _floats(a.source, 3, "source")
+    if a.parts:
+        place["parts"] = [x.strip() for x in a.parts.split(",") if x.strip()]
+    if a.move:
+        if "=" in a.move:
+            mv = {}
+            for kv in a.move.split(","):
+                k, _, v = kv.partition("=")
+                try:
+                    mv[k.strip()] = float(v)
+                except ValueError:
+                    raise Usage(f"--move: up=M, forward=M, left=M ... (got {a.move!r})") from None
+            numbers["move"] = mv
+        else:
+            numbers["move"] = _floats(a.move, 3, "move")
+    for k in ("amount", "radius", "strength", "soft", "width"):
+        v = getattr(a, k, None)
+        if v is not None:
+            numbers[k] = v
+    if a.which:
+        numbers["which"] = a.which
+    if a.symmetry:
+        numbers["symmetry"] = True
+    if a.eye:
+        place["which"] = a.eye
+    if a.measure:
+        place["measure"] = a.measure
+    for k in ("to", "by", "converge", "margin"):
+        v = getattr(a, k, None)
+        if v is not None:
+            numbers[k] = v
+    for k in ("mode", "preset", "how"):
+        v = getattr(a, k, None)
+        if v:
+            numbers[k] = v
+    if a.tool == "eyes" and isinstance(numbers.get("move"), dict):      # eyes turn / move: left, up, forward
+        numbers.update(numbers.pop("move"))
+    for kv in a.number or []:
+        k, _, v = kv.partition("=")
+        if not k or not _:
+            raise Usage(f"--number: NAME=VALUE (got {kv!r})")
+        try:
+            numbers[k.strip()] = json.loads(v)
+        except ValueError:
+            numbers[k.strip()] = v
+    if a.tool in ("eyes", "eye_colour") and "which" in numbers and numbers["which"] in ("both", "left", "right"):
+        place["which"] = numbers.pop("which")
+    return {"tool": a.tool, "place": place, "numbers": numbers}
+
+
+def _figure_load(a, run: Run):
+    from .engine.figure import editlist as EL, glb as FG
+    path = a.figure.strip().strip('"')
+    if not os.path.isfile(path):
+        raise Usage(f"figure: {path} does not exist")
+    try:
+        fig = FG.Figure(path)
+    except FG.FigureError as e:
+        raise NotPossible(str(e)) from None
+    edits = EL.EditList(path, fig, a.edits)
+    try:
+        edits.check_layout(fig)
+    except FG.FigureError as e:
+        raise NotPossible(str(e)) from None
+    return fig, edits
+
+
+def _figure_state(fig, steps: list, run: Run):
+    from .engine.figure import editlist as EL
+    last = [""]
+
+    def progress(frac, msg=""):
+        if msg != last[0]:
+            last[0] = msg
+            run.say(f"      {msg}")
+    st, did = EL.replay(fig, steps, progress if len(steps) > 3 else None)
+    return st, did
+
+
+def _figure_stills(a, run: Run, fig, st, region: str | None, pair: bool, tag: str = ""):
+    """The stills of a figure as it now is (sheet) and, when asked or after an edit, before/after."""
+    from .engine.figure import stills as SS, regions as RG
+    size = int(a.preview or a.size or 512)
+    size = max(160, min(1600, size))
+    regs = st.regions()
+    out_dir = out_dir_of(a)
+    base = os.path.splitext(os.path.basename(fig.path))[0]
+    views = [v.strip() for v in (a.views or "front,side,three_quarter,close").split(",") if v.strip()]
+    bad = [v for v in views if v not in SS.VIEWS]
+    if bad:
+        raise Usage(f"--views: {', '.join(SS.VIEWS)} (got {', '.join(bad)})")
+    if region:
+        RG.resolve(region, regs)
+    from .engine.io.export import free_target
+    written = []
+    if not a.pair_only:
+        img = SS.sheet(fig, st.X, views, size, regs, region, st.images or None)
+        p = free_target(os.path.join(out_dir, f"{base}{tag}_stills_Studio.jpg"), fig.path, run.taken)
+        SS.save_jpeg(img, p)
+        run.output(input=fig.path, output=p, kind="figure_stills", views=views, region=region or "head",
+                   width=int(img.shape[1]), height=int(img.shape[0]))
+        written.append(p)
+    if pair or a.pair_only:
+        view = (a.views or "front").split(",")[0].strip() if a.pair_only and a.views else "front"
+        img = SS.pair(fig, fig.X, st.X, view if view in SS.VIEWS else "front", size, regs, region,
+                      None, st.images or None)
+        p = free_target(os.path.join(out_dir, f"{base}{tag}_before_after_Studio.jpg"), fig.path, run.taken)
+        SS.save_jpeg(img, p)
+        run.output(input=fig.path, output=p, kind="figure_before_after", region=region,
+                   width=int(img.shape[1]), height=int(img.shape[0]))
+        written.append(p)
+    return written
+
+
+def _mend_methods() -> dict:
+    from .engine.figure import mend as MDM
+    return MDM.methods()
+
+
+def cmd_figure(a, run: Run) -> None:
+    """Rigged 3-D figures (GLB): look, measure and touch up, keeping the rig, the face shapes and the pictures valid
+    (engine/figure, BUILD_PLAN_FIGURE.md). Edits are a list beside the figure; the original is never changed."""
+    from .engine.figure import editlist as EL, glb as FG, measure as MS, regions as RG, tools as TL
+    from .engine.figure import skin as SK
+    from .engine.figure import cloth as CLM, eyes as EYM, proportion as PRM
+    fig, edits = _figure_load(a, run)
+    who = a.who or ("claude" if CALLER == "claude" else "command")
+    act = a.action
+    if act == "info":
+        regs = RG.find(fig)
+        imgs = sorted({fig.base_colour_image(int(m)) for m in np.unique(fig.tri_material) if m >= 0} - {None})
+        run.res["data"] = {
+            "figure": fig.path, "parts": [{"mesh": p.mesh_name, "points": p.count, "skinned": p.skinned,
+                                            "shapes": len(p.target_pos)} for p in fig.parts],
+            "points": fig.N, "places": fig.U, "triangles": int(len(fig.T)), "rigged": fig.rigged,
+            "joints": len(fig.joints), "animations": len(fig.doc.get("animations", [])),
+            "colour_pictures": [{"image": i, "size": list(fig.image_array(i).shape[1::-1])} for i in imgs],
+            "faces": "+z" if regs.front > 0 else "-z", "up": "+y", "edits": plain(edits.steps, True),
+            "edit_list": edits.path, "tools": {k: {"best_for": v[0], "weak_at": v[1]} for k, v in
+                                               {**TL.METHODS, **PRM.METHODS, **EYM.METHODS, **CLM.METHODS,
+                                                **SK.METHODS, **_mend_methods()}.items()},
+            "notes": regs.notes + ["Skin touch-up changes the base-colour picture only; a maker that rebuilds the "
+                                   "colour from its own skin layers would not keep it."]}
+        return
+    if act == "regions":
+        st, _ = _figure_state(fig, edits.done(), run)
+        regs = st.regions()
+        run.res["data"] = {"regions": RG.summary(fig, regs), "front": regs.front, "notes": regs.notes,
+                           "colours": {"cyan": "from the rig", "amber": "estimated", "violet": "the maker's marks"}}
+        return
+    if act == "check":
+        from .engine.figure import mend as MDM
+        st, _ = _figure_state(fig, [] if a.original else edits.done(), run)
+        try:
+            data = MDM.check(st, a.parts.split(",") if a.parts else None)
+        except Exception as e:                            # noqa: BLE001  (a fault of the Studio: reported)
+            slog.log_exception("figure check", log)
+            slog.save_error_report(f"figure check ({e})")
+            raise
+        sm = data["garment"]
+        for r in sm.get("open_seams", [])[:6]:
+            run.note(f"open seam in the garment: {r['length_m'] * 100:.0f} cm at the {r['region']} ({r['kind']})")
+        for r in sm.get("loose", [])[:6]:
+            run.note(f"a garment piece not joined to the rest at the {r['region']} ({r['triangles']} triangles"
+                     + (f"; swings {r['furthest_m'] * 100:.0f} cm clear of the body in {r['in_animation']}"
+                        if r.get("swings_clear") else "") + ")")
+        for ln in data["eyes"]["notes"] + data["proportions"]:
+            run.note(ln)
+        sp = data["skin_through_cloth"].get("spots")
+        if sp is not None:
+            run.note(f"{len(sp)} spot(s) of skin through the clothes" + (f"; the worst {1000 * sp[0]['through_m']:.1f}"
+                     f" mm through at {sp[0]['at']}" if sp else ""))
+        for nm, r in data["sheets"].items():
+            if r.get("longest_fault_mm"):
+                run.note(f"{nm}: hard colour edges in the skin picture, the longest {r['longest_fault_mm']:.0f} mm"
+                         + (f" ({r['on_features']} more along brows or hair, not faults)" if r.get("on_features") else ""))
+        for f_ in data["findings"]:
+            run.note(f"finding: {f_['what']}; mend: " + (f_["mend"]["tool"] if f_.get("mend") else "none"))
+        if a.pose:
+            from .engine.figure import limbs as LMB
+            data["posed"] = LMB.check_posed(st, a.pose, a.parts.split(",") if a.parts else None)
+            for ln in data["posed"].get("lines", []):
+                run.note(ln)
+        run.res["data"] = data
+        if a.preview:
+            _figure_stills(a, run, fig, st, a.region or "head", False)
+        return
+    if act == "mend":
+        from .engine.figure import mend as MDM
+        src = a.from_check
+        st, _ = _figure_state(fig, edits.done(), run)
+        if src:
+            try:
+                with open(src, encoding="utf-8") as fh:
+                    got = json.load(fh)
+            except (OSError, ValueError) as e:
+                raise Usage(f"figure mend: --from a check's JSON ({e})") from None
+            found = MDM.from_json(got)
+        else:
+            found = MDM.check(st, a.parts.split(",") if a.parts else None)["findings"]
+        if a.only:
+            want = [x.strip() for x in a.only.split(",") if x.strip()]
+            found = [f_ for f_ in found if any(f_["finding"] == w or f_["finding"].startswith(w + ":") for w in want)]
+        X0, images0 = st.X.copy(), {k: v.copy() for k, v in st.images.items()}
+        rep = MDM.run(st, found, a.parts.split(",") if a.parts else None, say=run.say)
+        run.res["data"] = plain(rep, True)
+        for t in rep["tried"]:
+            run.note(f"{t['finding']}: {t['mend']['tool']} " + ("kept" if t.get("kept") else f"taken back ({t.get('why')})"))
+        if a.dry_run or not rep["kept"]:
+            if not rep["kept"]:
+                run.note("no mend was kept: the edit list is as it was")
+        else:
+            for s_ in rep["kept"]:
+                edits.add(s_["tool"], s_["place"], s_["numbers"], who)
+            edits.save()
+            run.output(input=fig.path, output=edits.path, kind="figure_edits", steps=len(edits.done()),
+                       mended=len(rep["kept"]))
+        if not a.no_stills:
+            from .engine.figure import stills as SS
+            from .engine.io.export import free_target
+            out_dir = out_dir_of(a)
+            base = os.path.splitext(os.path.basename(fig.path))[0]
+            size = max(160, min(1600, int(a.preview or a.size or 480)))
+            regs = st.regions()
+            rows = []
+            for view in ("front", "side", "back"):
+                rows.append(SS.pair(fig, X0, st.X, view, size, regs, None, images0 or None, st.images or None)[:, :2 * size])
+            img = np.concatenate(rows, 0)
+            p = free_target(os.path.join(out_dir, f"{base}_mend_before_after_Studio.jpg"), fig.path, run.taken)
+            SS.save_jpeg(img, p)
+            run.output(input=fig.path, output=p, kind="figure_before_after", width=int(img.shape[1]),
+                       height=int(img.shape[0]))
+        return
+    if act == "measure":
+        steps = [] if a.original else edits.done()
+        st, _ = _figure_state(fig, steps, run)
+        m = MS.measure(fig, st.X, st.regions(), st.joint_pos())
+        m["edited"] = bool(steps)
+        m["lines"] = MS.plain(m)
+        from .engine.figure import limbs as LMB
+        m["palms"] = LMB.palms(st)
+        for side, pl in m["palms"].items():
+            m["lines"].append(f"The {side} palm faces {pl['faces']} (measured from the hand's joints).")
+        run.res["data"] = m
+        for ln in m["lines"]:
+            run.note(ln)
+        if a.preview:
+            _figure_stills(a, run, fig, st, a.region or "head", False)
+        return
+    if act in ("undo", "redo"):
+        did = edits.undo(a.steps or 1) if act == "undo" else edits.redo(a.steps or 1)
+        if not did:
+            run.note(f"nothing to {act}")
+        else:
+            edits.save()
+            run.note(f"{act}: " + ", ".join(f"step {s['n']} ({s['tool']})" for s in did))
+        run.output(input=fig.path, output=edits.path, kind="figure_edits", steps=len(edits.done()))
+        run.res["data"] = {"steps": plain(edits.steps, True)}
+        if a.preview:
+            st, _ = _figure_state(fig, edits.done(), run)
+            _figure_stills(a, run, fig, st, a.region, True)
+        return
+    if act == "edit":
+        step = figure_step(a)
+        st, _ = _figure_state(fig, edits.done(), run)
+        try:
+            r = EL.apply_step(st, dict(step))
+        except ValueError as e:
+            raise Usage(f"figure edit: {e}") from None
+        new = None
+        if not a.dry_run:
+            new = edits.add(step["tool"], step["place"], step["numbers"], who)
+            edits.save()
+            run.output(input=fig.path, output=edits.path, kind="figure_edits", steps=len(edits.done()))
+        run.res["data"] = {"step": plain(new or step, True), "did": plain(r, True)}
+        run.note(f"{step['tool']}: " + json.dumps(plain(r, True))[:300])
+        if a.preview or a.stills:
+            region = a.region or (step["place"].get("region") if isinstance(step["place"].get("region"), str)
+                                  else None)
+            _figure_stills(a, run, fig, st, region, True)
+        return
+    if act == "replay":
+        if not a.from_edits or not os.path.isfile(a.from_edits):
+            raise Usage("figure replay: --from-edits OTHER.glb.figure.jsonl (the list of another figure)")
+        other = EL.EditList(a.from_edits.replace(".figure.jsonl", ""), None, a.from_edits)
+        try:
+            other.check_layout(fig)
+        except FG.FigureError as e:
+            raise NotPossible(str(e)) from None
+        steps = other.done()
+        if not steps:
+            raise Usage("figure replay: that list has no steps")
+        st, _ = _figure_state(fig, edits.done() + steps, run)        # all of them work on this figure
+        for s in steps:
+            edits.add(s["tool"], s.get("place") or {}, s.get("numbers") or {}, s.get("who", who))
+        edits.save()
+        run.output(input=fig.path, output=edits.path, kind="figure_edits", steps=len(edits.done()),
+                   replayed=len(steps))
+        run.note(f"{len(steps)} step(s) replayed from {os.path.basename(a.from_edits)}")
+        if a.preview or a.stills:
+            _figure_stills(a, run, fig, st, a.region, True)
+        return
+    if act == "stills":
+        steps = [] if a.original else edits.done()
+        st, _ = _figure_state(fig, steps, run)
+        _figure_stills(a, run, fig, st, a.region, bool(a.pair) and bool(steps))
+        return
+    if act == "export":
+        steps = edits.done()
+        st, _ = _figure_state(fig, steps, run)
+        if not steps:
+            run.note("no edits yet: the export is the figure as it was (with the Studio's mark)")
+        folder = a.out or os.path.dirname(fig.path)
+        os.makedirs(folder, exist_ok=True)
+        from .engine.io.export import free_target
+        base = os.path.splitext(os.path.basename(fig.path))[0]
+        tag = "".join(c if c.isalnum() or c in "-." else "_" for c in (a.tag or "")).strip("_")
+        p = free_target(os.path.join(folder, f"{base}{'_' + tag if tag else ''}_Studio.glb"), fig.path, run.taken)
+        rep = FG.write(fig, EL.changes(st), p, {"edit_list": os.path.basename(edits.path)})
+        run.output(input=fig.path, output=p, kind="figure_glb", **plain(rep, True))
+        if a.preview or a.stills:
+            _figure_stills(a, run, fig, st, a.region, True)
+        return
+    if act == "diet":
+        from .engine.figure import diet as DT
+        from .engine.io.export import free_target
+        sizes, rep = DT.plan(fig, a.budget_mb, a.budget_of or "memory", a.floor or DT.FLOOR)
+        run.res["data"] = plain(rep, True)
+        run.note(f"{rep['measure']}: {rep['before_mb']} MB -> {rep['planned_mb']} MB (budget {rep['budget_mb']} MB); "
+                 f"{len(sizes)} picture(s) shrunk" + ("" if rep["under_budget"] else "; " + rep.get("note", "")))
+        if not sizes:
+            run.note("already under the budget: nothing written")
+            return
+        if a.dry_run:
+            return
+        folder = a.out or os.path.dirname(fig.path)
+        os.makedirs(folder, exist_ok=True)
+        base = os.path.splitext(os.path.basename(fig.path))[0]
+        p = free_target(os.path.join(folder, f"{base}_diet_Studio.glb"), fig.path, run.taken)
+        FG.write(fig, FG.Changes(fig.X, images=DT.shrink(fig, sizes)), p, {"diet": {"budget_mb": a.budget_mb,
+                                                                                    "measure": rep["measure"]}})
+        after = os.path.getsize(p) / 1e6
+        rep["file_after_mb"] = round(after, 1)
+        rep["file_before_mb_whole"] = round(os.path.getsize(fig.path) / 1e6, 1)
+        run.output(input=fig.path, output=p, kind="figure_glb", file_mb_before=rep["file_before_mb_whole"],
+                   file_mb_after=rep["file_after_mb"], memory_mb_before=rep["memory_before_mb"],
+                   memory_mb_after=rep["memory_after_mb"])
+        run.res["data"] = plain(rep, True)
+        return
+    raise Usage(f"figure: one of {', '.join(FIGURE_ACTIONS)}")
+
+
+# ====================================================================================================== check
+CHECK_ACTIONS = ("picture", "pose", "render")
+
+
+def _limits_from_sets(a, *tables) -> dict:
+    """--set NAME=VALUE for a check's limits (schema: check.limits); a mistyped name names the nearest."""
+    out = {}
+    names = {}
+    for t in tables:
+        names.update(t)
+    for kv in a.set or []:
+        k, _, v = kv.partition("=")
+        k = k.strip()
+        if k not in names:
+            raise Usage(f"--set {k}: not a limit of this check{_near(k, names)} (schema: check.limits)")
+        try:
+            out[k] = json.loads(v)
+        except ValueError:
+            raise Usage(f"--set {k}={v}: a number or a list of numbers") from None
+    return out
+
+
+def _brief(a) -> dict | None:
+    if not getattr(a, "brief", None):
+        return None
+    try:
+        b = json.loads(a.brief) if a.brief.strip().startswith("{") else json.load(open(a.brief, encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise Usage(f"--brief: a brief as JSON, e.g. {{\"shoulders_to_hips\": [1.3, 1.6], \"hair\": \"short\"}} "
+                    f"({e})") from None
+    from .engine.check import picture as CP
+    bad = [k for k in b if k not in CP.BRIEF_KEYS and k != "hair"]
+    if bad:
+        raise Usage(f"--brief: {', '.join(bad)} not known (known: {', '.join(list(CP.BRIEF_KEYS) + ['hair'])})")
+    return b
+
+
+def _check_view(a, run: Run, im, src: str, tag: str, kind: str) -> None:
+    if getattr(a, "no_view", False):
+        return
+    from .engine.io.export import free_target
+    from .engine.check import common as CC
+    out_dir = out_dir_of(a)
+    base = os.path.splitext(os.path.basename(src))[0]
+    p = free_target(os.path.join(out_dir, f"{base}_{tag}_Studio.jpg"), src, run.taken)
+    CC.save_jpeg(im, p)
+    run.output(input=src, output=p, kind=kind, width=int(im.size[0]), height=int(im.size[1]))
+
+
+def _check_open(path: str):
+    from .engine.check import common as CC
+    path = path.strip().strip('"')
+    if not os.path.isfile(path):
+        raise Usage(f"check: {path} does not exist")
+    try:
+        img = CC.load(path)
+    except CC.NotReadable as e:
+        raise NotPossible(str(e)) from None
+    return img, CC.find_person(img)
+
+
+def _finder_points(img, o) -> dict:
+    """The body finder's 33 points (x, y, sureness) and the face mesh's 468 points (x, y), in the picture's pixels."""
+    return {"size": [int(img.shape[1]), int(img.shape[0])],
+            "body": None if o.get("pts") is None else np.round(np.asarray(o["pts"], float), 2).tolist(),
+            "face": None if o.get("face") is None else np.round(np.asarray(o["face"], float)[:, :2], 2).tolist(),
+            "how": "measured: the Studio's body finder and face mesh"}
+
+
+def _say_verdict(run: Run, res: dict) -> None:
+    run.note(f"verdict: {res['verdict']}")
+    for r in res.get("reasons", []):
+        run.note(r)
+
+
+def cmd_check(a, run: Run) -> None:
+    """Judge a start picture (picture), a bare and a dressed picture of one person (pose), or a finished figure's
+    still against the picture it was made from (render): a plain verdict, pass / redo / look, with its reasons
+    (engine/check, BUILD_PLAN_CHECK.md)."""
+    from .engine.check import picture as CP, pose as CO, render as CR, common as CC
+    act = a.action
+    need = {"picture": 1, "pose": 2, "render": 2}[act]
+    if len(a.inputs) != need:
+        raise Usage(f"check {act}: {need} picture(s): " + {"picture": "PICTURE", "pose": "BARE DRESSED",
+                                                           "render": "STILL PICTURE"}[act])
+    if act == "picture" and a.portrait:
+        from .engine.check import portrait as CPT
+        lim = _limits_from_sets(a, CPT.LIMITS)
+        img, o = _check_open(a.inputs[0])
+        res = CPT.judge(img, o, lim)
+        _say_verdict(run, res)
+    elif act == "picture":
+        lim = _limits_from_sets(a, CP.LIMITS, CC.SAME_LIMITS)
+        img, o = _check_open(a.inputs[0])
+        res = CP.judge(img, o, _brief(a), lim)
+        if a.like:
+            img2, o2 = _check_open(a.like)
+            sp = CC.same_person(img, o, img2, o2, lim)
+            res["same_person"] = sp
+            for r in sp["reasons"]:
+                res["reasons"].append(f"{sp['verdict']}: {r}")
+            res["verdict"] = CC.worst(res["verdict"], sp["verdict"])
+        _say_verdict(run, res)
+        if a.points:                       # the finders' points, for a program that lines two pictures up itself
+            res["points"] = _finder_points(img, o)
+            if a.like:
+                res["points_like"] = _finder_points(img2, o2)
+        _check_view(a, run, CP.draw(img, o, res, os.path.basename(a.inputs[0])), a.inputs[0], "check", "check_view")
+    elif act == "pose":
+        lim = _limits_from_sets(a, CO.LIMITS, CC.SAME_LIMITS)
+        img_a, oa = _check_open(a.inputs[0])
+        img_b, ob = _check_open(a.inputs[1])
+        res = CO.compare(img_a, oa, img_b, ob, lim)
+        _say_verdict(run, res)
+        _check_view(a, run, CO.draw(img_a, oa, img_b, ob, res, "pose: " + os.path.basename(a.inputs[1])),
+                    a.inputs[0], "pose", "check_view")
+    else:
+        lim = _limits_from_sets(a, CR.LIMITS)
+        img_s, os_ = _check_open(a.inputs[0])
+        img_p, op = _check_open(a.inputs[1])
+        res = CR.compare(img_s, os_, img_p, op, a.height_m, lim, skip_above_crown=bool(a.skip_above_crown),
+                         surface_check=bool(a.surface), key=a.key)
+        from .engine.figure import mend as MDM
+        res["findings"] = MDM.render_findings(res, a.key)
+        _say_verdict(run, res)
+        _check_view(a, run, CR.draw(img_p, img_s, res, "render: " + os.path.basename(a.inputs[0])), a.inputs[0],
+                    "render", "check_view")
+    res.pop("_draw", None)
+    res["inputs"] = list(a.inputs)
+    run.res["data"] = plain(res, True)
+
+
+# ====================================================================================================== skin
+SKIN_ACTIONS = ("split", "measure", "match")
+SKIN_MAKES = ("albedo", "melanin", "haemoglobin", "shading", "shine", "blown", "confidence", "view")
+
+
+def _skin_mask(img, o):
+    """The person's skin (parts model's skin classes, or the colour near the face) with the face's features (eyes,
+    brows, lips) left out; and those features."""
+    from .engine.check import skintone as STN
+    from .engine.local import faces as ff
+    from PIL import Image as _I, ImageDraw as _D
+    parts = STN.picture_parts(img, o)
+    skin = np.zeros(img.shape[:2], bool)
+    for m in parts.values():
+        skin |= m
+    feat = np.zeros(img.shape[:2], bool)
+    if o.get("face") is not None:
+        im = _I.new("L", (img.shape[1], img.shape[0]), 0)
+        d = _D.Draw(im)
+        for poly in (ff.RIGHT_EYE, ff.LEFT_EYE, ff.RIGHT_BROW, ff.LEFT_BROW, ff.LIPS_OUTER):
+            d.polygon([tuple(p) for p in o["face"][poly]], fill=255)
+        feat = np.asarray(im) > 0
+    return skin & ~feat, feat
+
+
+def _write16(path, arr):
+    a = np.clip(arr, 0, 1)
+    return write_png_any(path, np.round(a * 65535).astype(np.uint16))
+
+
+def cmd_skin(a, run: Run) -> None:
+    """The skin model (BUILD_PLAN_SKIN_MODEL.md, BUILD_PLAN_CHECK.md 1.4): split a picture's skin into melanin,
+    haemoglobin, shading and shine (split, the default: ``skin PICTURE --make ...``), read its tone by part
+    (measure: a picture, a figure's still, or a figure's own colour pictures), or bring it to another's tone
+    (match: a picture to a reference picture; a figure's body and hands to its face)."""
+    from .engine.check import common as CC, skintone as STN
+    from .engine.local import skinmodel as SKM
+    from .engine.io.export import free_target
+    ins = list(a.inputs)
+    act = "split"
+    if ins and ins[0] in SKIN_ACTIONS:
+        act = ins.pop(0)
+    if not ins:
+        raise Usage("skin: [split | measure | match] PICTURE (or FIGURE.glb for measure and match)")
+    lim = _limits_from_sets(a, STN.LIMITS)
+    out_dir = out_dir_of(a)
+    src = ins[0].strip().strip('"')
+    if not os.path.isfile(src):
+        raise Usage(f"skin: {src} does not exist")
+    base = os.path.splitext(os.path.basename(src))[0]
+    is_glb = src.lower().endswith(".glb")
+    if act == "split":
+        if is_glb:
+            raise Usage("skin split: a picture (measure and match take a figure)")
+        makes = [m.strip() for m in (a.make or ",".join(SKIN_MAKES)).split(",") if m.strip()]
+        bad = [m for m in makes if m not in SKIN_MAKES]
+        if bad:
+            raise Usage(f"--make: {', '.join(SKIN_MAKES)} (got {', '.join(bad)})")
+        img, o = _check_open(src)
+        if o["pts"] is None or o.get("face") is None:
+            raise NotPossible("no person with a face was found in this picture: no skin to read")
+        skin, feat = _skin_mask(img, o)
+        r = SKM.split(img, skin.astype(np.float32), features=feat)
+        maps = {"albedo": r["albedo"], "shine": r["shine"], "blown": r["blown"].astype(float),
+                "confidence": r["confidence_map"]}
+        scales = {}
+        for k in ("melanin", "haemoglobin", "shading"):
+            v = np.where(skin, r[k], np.nan)
+            lo, hi = (float(np.nanpercentile(v, 1)), float(np.nanpercentile(v, 99))) if skin.any() else (0.0, 1.0)
+            scales[k] = {"zero": round(lo, 4), "one": round(hi, 4)}
+            maps[k] = np.where(skin, (r[k] - lo) / max(hi - lo, 1e-6), 0.0)
+        sh_hi = float(np.percentile(r["shine"][skin], 99.5)) if skin.any() else 1.0
+        scales["shine"] = {"zero": 0.0, "one": round(max(sh_hi, 1e-3), 4)}
+        maps["shine"] = r["shine"] / max(sh_hi, 1e-3)
+        for k in makes:
+            if k == "view":
+                from PIL import Image as _I
+                tiles = []
+                for nm, col in (("melanin", (0.45, 0.28, 0.12)), ("haemoglobin", (0.75, 0.1, 0.12)),
+                                ("shading", (1, 1, 1)), ("shine", (0.6, 0.8, 1.0))):
+                    v = np.clip(maps[nm], 0, 1)[..., None]
+                    t = 0.12 + v * (np.asarray(col) - 0.12) if nm != "shading" else 1.0 - v * np.ones(3)
+                    t = np.where(skin[..., None], t, img * 0.25)
+                    tiles.append(t)
+                view = np.concatenate(tiles, axis=1)
+                p = free_target(os.path.join(out_dir, f"{base}_skin_view_Studio.png"), src, run.taken)
+                _I.fromarray((np.clip(view, 0, 1) * 255).astype(np.uint8)).save(p)
+                run.output(input=src, output=p, kind="skin_view", how="estimated", colour="amber")
+                continue
+            p = free_target(os.path.join(out_dir, f"{base}_skin_{k}_Studio.png"), src, run.taken)
+            _write16(p, maps[k])
+            run.output(input=src, output=p, kind=f"skin_{k}", how="estimated", colour="amber",
+                       scale=scales.get(k))
+        res = {k: r[k] for k in ("tone", "light", "confidence", "confident", "skin_share", "blown_share", "notes",
+                                 "from", "how", "colour")}
+        res["directions"] = r["directions"].as_dict()
+        res["method"] = SKM.METHOD
+        if not r["confident"]:
+            run.note(f"not confident ({r['confidence']}): " + "; ".join(r["notes"]))
+        run.res["data"] = plain(res, True)
+        return
+    if act == "measure":
+        if is_glb:
+            from .engine.figure import glb as FG
+            res = STN.measure_figure(FG.Figure(src), lim)
+            res.pop("_texels", None)
+        else:
+            img, o = _check_open(src)
+            if o["pts"] is None or o.get("face") is None:
+                raise NotPossible("no person with a face was found in this picture: no skin to read")
+            res = STN.measure_picture(img, o, lim, a.kind or "picture")
+            masks = res.pop("_masks")
+            if not o["readable"]:
+                res["reasons"].append("look: the body finder read this picture with doubts: " + "; ".join(o["why"]))
+                res["verdict"] = CC.worst(res["verdict"], "look")
+            if not a.no_view:
+                from PIL import Image as _I, ImageDraw as _D
+                im, sc = CC.canvas(img * 0.5 + 0.25)
+                ov = np.asarray(im).astype(np.float32) / 255.0
+                cols = {"face": (0.2, 0.85, 0.9), "neck": (0.9, 0.9, 0.3), "chest": (0.95, 0.5, 0.2),
+                        "arms": (0.6, 0.4, 0.95), "hands": (0.95, 0.3, 0.6), "legs": (0.4, 0.9, 0.4)}
+                from scipy.ndimage import zoom as _z
+                for n, m in masks.items():
+                    mm = _z(m.astype(np.float32), (ov.shape[0] / m.shape[0], ov.shape[1] / m.shape[1]), order=0) > 0.5
+                    ov[mm] = 0.4 * ov[mm] + 0.6 * np.asarray(cols[n])
+                im = _I.fromarray((ov * 255).astype(np.uint8))
+                lines = res["reasons"] + ["parts: " + ", ".join(f"{n} (" + ("cyan" if n == "face" else n) + ")"
+                                                               for n in masks)]
+                view = CC.banner(im, res["verdict"], lines, "skin: " + os.path.basename(src))
+                p = free_target(os.path.join(out_dir, f"{base}_skin_measure_Studio.jpg"), src, run.taken)
+                CC.save_jpeg(view, p)
+                run.output(input=src, output=p, kind="skin_measure_view")
+        from .engine.figure import mend as MDM
+        res["findings"] = MDM.tone_findings(res, figure=is_glb)
+        _say_verdict(run, res)
+        run.res["data"] = plain(res, True)
+        return
+    # match
+    if is_glb:
+        from .engine.figure import glb as FG
+        fig = FG.Figure(src)
+        deltas = None
+        if a.still:
+            img, o = _check_open(a.still)
+            if o["pts"] is None or o.get("face") is None:
+                raise NotPossible("no person with a face was found in the still")
+            ms = STN.measure_picture(img, o, lim, "still")
+            ms.pop("_masks", None)
+            ref = ms["tones"].get("face")
+            if not ref:
+                raise NotPossible("no face skin in the still to match to")
+            deltas = {g: (ref["melanin"] - t["melanin"], ref["haemoglobin"] - t["haemoglobin"])
+                      for g, t in ms["tones"].items() if t and g != "face" and "note" not in ms["parts"].get(g, {})}
+            run.note("shifts measured in the still (its light and shaders included): " +
+                     ", ".join(f"{g} melanin {d[0]:+.2f} haemoglobin {d[1]:+.2f}" for g, d in deltas.items()))
+        only = [x.strip() for x in (a.only or "").split(",") if x.strip()]
+        bad = [x for x in only if x not in ("chest", "neck", "arms", "hands", "legs")]
+        if bad:
+            raise Usage(f"--only: chest, neck, arms, hands, legs (got {', '.join(bad)})")
+        try:
+            images, rep = STN.match_figure(fig, deltas, lim, only=only or None)
+        except ValueError as e:
+            raise NotPossible(str(e)) from None
+        folder = a.out or os.path.dirname(src)
+        os.makedirs(folder, exist_ok=True)
+        p = free_target(os.path.join(folder, f"{base}_Studio.glb"), src, run.taken)
+        wrote = FG.write(fig, FG.Changes(fig.X, images=images), p, {"skin_match": rep})
+        after = STN.measure_figure(FG.Figure(p), lim)
+        after.pop("_texels", None)
+        run.output(input=src, output=p, kind="figure_glb", pictures_changed=wrote["pictures_changed"])
+        run.note(f"after: {after['verdict']}" + ("; " + "; ".join(after["reasons"]) if after["reasons"] else ""))
+        run.res["data"] = plain({"shifts": rep, "from_still": bool(a.still), "after": after, "only": only or None,
+                                 "how": "estimated", "colour": "amber"}, True)
+        return
+    if not a.to:
+        raise Usage("skin match PICTURE --to REFERENCE (or skin match FIGURE.glb [--still STILL])")
+    img, o = _check_open(src)
+    ref, oref = _check_open(a.to)
+    for nm, oo in (("picture", o), ("reference", oref)):
+        if oo["pts"] is None or oo.get("face") is None:
+            raise NotPossible(f"no person with a face was found in the {nm}")
+    sk, _ = _skin_mask(img, o)
+    skr, _ = _skin_mask(ref, oref)
+    dirs = SKM.Directions()
+    t1 = STN.tone_from(STN.part_stats(img, sk, dirs))
+    t2 = STN.tone_from(STN.part_stats(ref, skr, dirs))
+    if not t1 or not t2:
+        raise NotPossible("too little skin in one of the pictures to match")
+    dm, dh = t2["melanin"] - t1["melanin"], t2["haemoglobin"] - t1["haemoglobin"]
+    from scipy.ndimage import gaussian_filter as _g
+    w = np.clip(_g(sk.astype(np.float32), 1.5) * 1.5, 0, 1)
+    out = SKM.match_pigments(img, w, dm, dh, dirs)
+    p = free_target(os.path.join(out_dir, f"{base}_skinmatch_Studio.png"), src, run.taken)
+    _write16(p, out)
+    run.output(input=src, output=p, kind="skin_match", how="estimated", colour="amber")
+    run.res["data"] = plain({"melanin_shift": dm, "haemoglobin_shift": dh, "before": t1, "reference": t2,
+                             "how": "estimated", "colour": "amber", "method": SKM.METHOD}, True)
+
+
+# ====================================================================================================== flatten
+def cmd_flatten(a, run: Run) -> None:
+    """Flatten light: the baked shading taken out of a skin or cloth colour picture, so it can be a surface colour
+    (engine/local/flatten.py). Estimated (amber); the original is kept."""
+    from .engine.local import flatten as FLT, skinmodel as SKM
+    from .engine.io.export import free_target
+    out_dir = out_dir_of(a)
+    for src in a.inputs:
+        src = src.strip().strip('"')
+        if not os.path.isfile(src):
+            run.problem(f"{src} does not exist", src)
+            continue
+        from PIL import Image as _I
+        with _I.open(src) as im:
+            im.load()
+            rgba = np.asarray(im.convert("RGBA")).astype(np.float64) / 255.0
+        img = rgba[..., :3]
+        mask = rgba[..., 3] > 0.5 if (rgba[..., 3] < 0.99).any() else None
+        light = None
+        how = a.how or "auto"
+        if how == "skin":
+            from .engine.check import common as CC
+            o = CC.find_person(img.astype(np.float32))
+            if o["pts"] is None or o.get("face") is None:
+                run.problem("flatten --how skin: no person with a face found; use --how auto", src)
+                continue
+            sk, feat = _skin_mask(img, o)
+            r = SKM.split(img, sk.astype(np.float32), features=feat)
+            field = FLT.light_field(img, mask, a.scale)
+            s_med = float(np.median(r["shading"][sk])) if sk.any() else 0.0
+            sk_gain = np.exp(-(r["shading"] - s_med))
+            light = np.where(sk, sk_gain, field)
+        flat, gain, rep = FLT.flatten(img, mask, a.strength, light, a.scale)
+        base = os.path.splitext(os.path.basename(src))[0]
+        p = free_target(os.path.join(out_dir, f"{base}_flat_Studio.png"), src, run.taken)
+        arr = np.round(np.clip(flat, 0, 1) * 65535).astype(np.uint16)
+        if mask is not None:
+            arr = np.concatenate([arr, (rgba[..., 3:] * 65535).astype(np.uint16)], axis=-1)
+        write_png_any(p, arr)
+        run.output(input=src, output=p, kind="flat", **rep)
+        q = free_target(os.path.join(out_dir, f"{base}_light_Studio.png"), src, run.taken)
+        write_png_any(q, np.round(np.clip(gain / 4.0, 0, 1) * 65535).astype(np.uint16))
+        run.output(input=src, output=q, kind="light_taken_out", how="estimated", colour="amber",
+                   scale="value x 4 = the light (1 = unchanged)")
+        run.note(f"{os.path.basename(src)}: light spread {rep['light_spread_stops']} stops taken out; lightness "
+                 f"spread {rep['lightness_spread_before_stops']} -> {rep['lightness_spread_after_stops']} stops "
+                 f"({how})")
+
+
+# ====================================================================================================== audit
+def cmd_audit(a, run: Run) -> None:
+    """audit person: every check that applies over one finished person (engine/check/audit.py): one JSON, one
+    contact sheet with the flags in colour."""
+    from .engine.check import audit as AU, common as CC
+    from .engine.io.export import free_target
+    if a.action != "person":
+        raise Usage("audit: person FOLDER (or --bare, --dressed, --figure, --stills)")
+    found = AU.discover(a.folder) if a.folder else {"folder": None}
+    for k, v in (("bare", a.bare), ("dressed", a.dressed), ("figure", a.figure_file)):
+        if v:
+            found[k] = v
+    if a.stills:
+        for k, f in (("still_front", "full_length_front.png"), ("still_waist", "waist_up.png")):
+            pth = os.path.join(a.stills, f)
+            found[k] = pth if os.path.isfile(pth) else found.get(k)
+    missing = [k for k in ("bare", "dressed", "figure", "still_front") if not found.get(k)]
+    for k in missing:
+        run.note(f"not found: {k}")
+    out_dir = out_dir_of(a)
+    name = os.path.basename(os.path.abspath(a.folder).rstrip("\\/")) if a.folder else "person"
+
+    def save(im, tag):
+        p = free_target(os.path.join(out_dir, f"{name}_{tag}_Studio.jpg"), a.folder or out_dir, run.taken)
+        CC.save_jpeg(im, p)
+        return p
+    res = AU.run(found, a.height_m, out_dir, save, a.budget_mb if a.budget_mb else 512.0)
+    sheet = AU.contact_sheet(res, name)
+    p = free_target(os.path.join(out_dir, f"{name}_audit_Studio.jpg"), a.folder or out_dir, run.taken)
+    CC.save_jpeg(sheet, p)
+    run.output(input=a.folder, output=p, kind="audit_sheet")
+    for k, c in res["checks"].items():
+        run.note(f"{k}: {c['verdict']}" + (f" ({c['reasons'][0]})" if c["reasons"] else ""))
+    run.res["data"] = plain(res, True)
 
 
 # ====================================================================================================== batch
@@ -1924,9 +2818,33 @@ HELP = {
     "schema": "every setting, default, choice and command, as JSON (read this first)",
     "looks": "the looks on this PC",
     "batch": "run many of these commands from a jobs file, in one start",
+    "features": "optional features: list them, or install one (download, convert and check a model the Studio does "
+                "not ship: sam-large, sam-tiny, lama, depth)",
+    "figure": "rigged 3-D figures (GLB): info, regions, measure (head, neck, shoulders, heights in heads), edit (grab, "
+              "smooth, inflate, length, width, proportion to a target, eyes align, eye_colour, cover skin through "
+              "clothes, and skin heal, clone, soften, blend_line), check, undo, redo, replay a list "
+              "from another figure, stills (front, side, three-quarter, close, before/after), export NAME_Studio.glb, "
+              "diet (pictures shrunk to a size budget, written as NAME_diet_Studio.glb); check also reports open seams "
+              "and loose garment pieces; "
+              "points only move, so the rig, face shapes and pictures stay valid",
+    "check": "judge pictures of people before spending on them: picture (one start picture: whole person, facing, "
+             "arms clear, legs apart, proportions in heads, build, extra limbs, a brief), pose (a bare and a dressed "
+             "picture of one person: joint angles, scale, the same person), render (a finished figure's still "
+             "against the picture it was made from: outline and cloth part by part, the feet); a verdict pass / "
+             "redo / look with reasons, each number measured or estimated, and a picture of what was found",
+    "skin": "the skin model (melanin, haemoglobin, shading, shine): split (the default: skin PICTURE --make albedo,"
+            "melanin,haemoglobin,shading,shine,blown,confidence,view), measure (the tone by part in a picture, a "
+            "figure's still, or a figure's own colour pictures, against the face), match (a picture to a reference "
+            "picture's tone; a figure's body and hands to its face, written as NAME_Studio.glb); estimated, amber",
+    "flatten": "flatten light: the baked shading taken out of a skin or cloth colour picture (a texture too: only "
+               "its islands are read), so it can be a surface colour; writes NAME_flat_Studio.png and the light it "
+               "took out (NAME_light_Studio.png); estimated, the original kept",
+    "audit": "audit person FOLDER: every check that applies over one finished person of the 3-D tool (its bare and "
+             "dressed pictures, its figure, its stills): one JSON and one contact sheet with every flag in colour",
     "queue": "the job queue for long work: add a command line (it runs on its own, one job after another, until done), start held jobs, status, cancel",
 }
-DATA_COMMANDS = ("schema", "looks", "find", "look-profile", "queue")
+DATA_COMMANDS = ("schema", "looks", "find", "look-profile", "queue", "features", "figure", "check", "skin",
+                 "audit")
 
 
 def _edit_cmd(name):
@@ -1940,7 +2858,7 @@ HANDLERS = {
     "match": _edit_cmd("match"), "look-profile": cmd_look_profile, "depth": cmd_depth, "cutout": cmd_cutout,
     "find": cmd_find, "stack": cmd_stack, "dualpixel": cmd_dualpixel, "schema": cmd_schema, "looks": cmd_looks,
     "batch": cmd_batch, "stacks": cmd_stacks, "foliage": cmd_foliage, "blender": cmd_blender, "model": cmd_model, "intake": cmd_intake,
-    "queue": cmd_queue,
+    "queue": cmd_queue, "features": cmd_features, "figure": cmd_figure, "check": cmd_check, "skin": cmd_skin, "flatten": cmd_flatten, "audit": cmd_audit,
 }
 COMMANDS = tuple(HANDLERS)
 
@@ -2103,8 +3021,22 @@ def add_parsers(sub) -> None:
                    choices=["person", "background", "skin", "face", "hair", "clothes", "arms", "legs", "torso"])
     p.add_argument("--click", action="append", default=None, metavar="U,V", help="a point on the object (repeatable)")
     p.add_argument("--avoid", action="append", default=None, metavar="U,V", help="a point NOT on it (repeatable)")
-    p.add_argument("--model", default="classic", choices=["classic", "tiny", "large"],
-                   help="for --click: the Studio's own colour-and-edge method, or SAM 2.1")
+    p.add_argument("--model", default=None, choices=["classic", "tiny", "large"],
+                   help="SAM 2.1 size, or the Studio's own method. For --click the default is classic; for --person "
+                        "the default is Tiny when installed (fast), else Large, else classic")
+    p.add_argument("--probability", action="store_true", help="--person: the old soft person probability instead "
+                   "of a decided cut-out (what an adjustment mask uses)")
+    p.add_argument("--who", default="largest", choices=["largest", "all"], help="--person: the largest person (a "
+                   "portrait's sitter) or everyone")
+    p.add_argument("--edge", default="guided", choices=["guided", "closed-form"], help="--person: how the edge "
+                   "band is solved: the guided filter (fast; the bench's winner on dark, busy backgrounds) or "
+                   "closed-form matting (Levin et al.; can do better on light, clean backgrounds; slower)")
+    p.add_argument("--hair-gaps", default="none", choices=["none", "gaps", "all"], help="--person: also decide "
+                   "the gaps between curls from the photo's colours (experimental; did not beat none on the bench)")
+    p.add_argument("--graph-cut", action="store_true", help="--person without SAM: relabel a wide edge band by an "
+                   "iterated graph cut on the photo's colours (experimental; did not beat the colour vote on the bench)")
+    p.add_argument("--decontaminate", action=argparse.BooleanOptionalAction, default=True,
+                   help="--person with rgba: write the subject's own colour in the edge, not the background's")
     p.add_argument("--depth-range", default=None, metavar="LO,HI", help="by distance, as the Studio's depth mask")
     p.add_argument("--depth-measured", action="store_true", help="the subject by its MEASURED depth (a focus "
                    "stack's result or a Dual Pixel RAW): the region at --click U,V, or the largest near one")
@@ -2121,7 +3053,7 @@ def add_parsers(sub) -> None:
     p.add_argument("--hard", type=float, default=None, metavar="LEVEL", help="firm the edge up round this alpha "
                    "(e.g. 0.5): for leaves, fences and other see-through things")
     p.add_argument("--hard-width", type=float, default=0.2)
-    p.add_argument("--make", default="rgba", choices=["rgba", "mask", "both"])
+    p.add_argument("--make", default="rgba", choices=["rgba", "mask", "both", "trimap"])
 
     p = sub.add_parser("find", parents=[inp, ed, common], help=HELP["find"])
     p.add_argument("--what", default="size,stats", help="comma list of: " + ", ".join(FINDERS))
@@ -2235,6 +3167,174 @@ def add_parsers(sub) -> None:
     p = sub.add_parser("schema", parents=[common], help=HELP["schema"])
     p.add_argument("setting", nargs="?", default=None, help="one setting or group, e.g. light or light.shadows")
     sub.add_parser("looks", parents=[common], help=HELP["looks"])
+    p = sub.add_parser("features", parents=[common], help=HELP["features"])
+    p.add_argument("action", choices=("list", "install"), help="list the optional features, or install one")
+    p.add_argument("id", nargs="?", default=None, help="install: sam-large, sam-tiny, lama or depth")
+    p = sub.add_parser("audit", parents=[common], help=HELP["audit"])
+    p.add_argument("action", choices=("person",), help="person")
+    p.add_argument("folder", nargs="?", default=None, help="the person's folder (the 3-D tool's work folder for them)")
+    p.add_argument("--bare", default=None, help="the bare start picture (instead of finding it)")
+    p.add_argument("--dressed", default=None, help="the dressed start picture")
+    p.add_argument("--figure", dest="figure_file", default=None, help="the delivered figure (.glb)")
+    p.add_argument("--stills", default=None, metavar="FOLDER", help="a folder of stills (full_length_front.png, "
+                   "waist_up.png)")
+    p.add_argument("--height-m", type=float, default=None, help="the figure's height in metres (sizes in cm)")
+    p.add_argument("--budget-mb", type=float, default=None, help="the pictures' budget in MB in memory (default 512; "
+                   "a tool that counts in MiB gives its budget converted)")
+    p.add_argument("--out", default=None, metavar="FOLDER", help="where the sheet and views go (default outputs/cli)")
+
+    p = sub.add_parser("flatten", parents=[common], help=HELP["flatten"])
+    p.add_argument("inputs", nargs="+", help="colour pictures (PNG, JPEG, TIFF; an alpha channel says where the "
+                   "surface is)")
+    p.add_argument("--how", default=None, choices=("auto", "skin"), help="auto: the smooth light read from the "
+                   "picture (default); skin: on a person's skin, the skin model's own shading")
+    p.add_argument("--strength", type=float, default=1.0, help="0..1, how much of the light is taken out")
+    p.add_argument("--scale", type=float, default=0.04, help="how large a change counts as light, as a share of "
+                   "the picture (default 0.04; larger keeps more of the shading)")
+    p.add_argument("--out", default=None, metavar="FOLDER", help="where results go (default outputs/cli)")
+
+    p = sub.add_parser("skin", parents=[common], help=HELP["skin"])
+    p.add_argument("inputs", nargs="+", help="[split | measure | match] then PICTURE (measure and match: or "
+                   "FIGURE.glb); with no action word, split")
+    p.add_argument("--make", default=None, help="split: comma list of albedo, melanin, haemoglobin, shading, shine, "
+                   "blown, confidence, view (default all)")
+    p.add_argument("--who", default="largest", choices=("largest", "all"), help="split: whose skin (the largest "
+                   "person; all: not yet, the largest is used and said)")
+    p.add_argument("--kind", default=None, choices=("picture", "still"), help="measure: a photograph or generated "
+                   "picture (loose limits: light falls off down a body) or a still of a figure (tight limits)")
+    p.add_argument("--to", default=None, metavar="PICTURE", help="match: the picture whose skin tone to take")
+    p.add_argument("--still", default=None, metavar="PICTURE", help="match FIGURE.glb: measure the shifts in this "
+                   "still of the figure (its light and shaders included) instead of in its colour pictures")
+    p.add_argument("--only", default=None, metavar="GROUPS", help="match FIGURE.glb: only these parts are moved "
+                   "(comma list of chest, neck, arms, hands, legs), e.g. --only hands")
+    p.add_argument("--set", action="append", default=None, metavar="NAME=VALUE", help="a limit (schema: "
+                   "skin.limits)")
+    p.add_argument("--no-view", action="store_true", help="measure: do not write the picture of the parts")
+    p.add_argument("--out", default=None, metavar="FOLDER", help="where results go (default outputs/cli; a figure "
+                   "beside itself)")
+
+    p = sub.add_parser("check", parents=[common], help=HELP["check"])
+    p.add_argument("action", choices=CHECK_ACTIONS, help="picture PICTURE | pose BARE DRESSED | render STILL PICTURE")
+    p.add_argument("inputs", nargs="+", help="the picture(s): PNG, JPEG or TIFF")
+    p.add_argument("--brief", default=None, metavar="JSON_OR_FILE", help="picture: what the person should be, as "
+                   "numbers: {\"shoulders_to_hips\": [1.35, 1.7], \"waist_to_hips\": [0.75, 0.9], \"heads_tall\": "
+                   "[7, 7.8], \"hair\": \"short\"} (a single number means within 7 percent)")
+    p.add_argument("--like", default=None, metavar="PICTURE", help="picture: another picture of the same person (the "
+                   "dressed one the bare one was made from): is it the same person (face shape and skin)?")
+    p.add_argument("--height-m", type=float, default=None, help="render: the figure's height in metres, for sizes in "
+                   "cm (default 1.75, and the result says it was not given)")
+    p.add_argument("--skip-above-crown", action="store_true", help="render: leave the picture's outline above its "
+                   "crown out of what the still lacks (hair tied up that the figure is not meant to have)")
+    p.add_argument("--surface", action="store_true", help="render: also the surface, part by part: the still's colour "
+                   "against the picture's, the fine detail kept (and with --key the key's colour left on the cloth)")
+    p.add_argument("--key", default=None, choices=("green", "blue", "magenta"), help="render: the share of the "
+                   "cloth in this key colour (implies --surface)")
+    p.add_argument("--portrait", action="store_true", help="picture: is it a portrait fit to bake onto a head (the "
+                   "face turned or tilted, eyes, mouth, light, size, hair over the brows); each reason its own verdict")
+    p.add_argument("--points", action="store_true", help="picture: also give the body finder's points and the face "
+                   "mesh's points (pixels) in the result, and the --like picture's")
+    p.add_argument("--set", action="append", default=None, metavar="NAME=VALUE", help="a limit (schema: "
+                   "check.limits), e.g. --set arm_angle_min=20 or --set covered_deg=[2,4]")
+    p.add_argument("--no-view", action="store_true", help="do not write the picture of what was found")
+    p.add_argument("--out", default=None, metavar="FOLDER", help="where the picture of what was found goes "
+                   "(default outputs/cli)")
+
+    p = sub.add_parser("figure", parents=[common], help=HELP["figure"])
+    p.add_argument("action", choices=FIGURE_ACTIONS, help="info, regions, measure, check (eyes, skin through the "
+                   "clothes, proportions), edit (one step), undo, redo, replay (another figure's list), stills, export "
+                   "(NAME_Studio.glb)")
+    p.add_argument("figure", help="the figure: a rigged .glb (never changed; its edits are kept beside it in "
+                   "FIGURE.glb.figure.jsonl)")
+    p.add_argument("--tool", default=None, choices=FIGURE_TOOLS, help="edit: the tool")
+    p.add_argument("--region", default=None, help="edit: the place by name (head, jaw, neck, shoulders, shoulder_l, "
+                   "chest, waist, hips, upper_arm_l, lower_arm_r, hand_l, upper_leg_l, lower_leg_r, foot_l ..., or "
+                   "mark:NAME from the maker's marks); stills: the region to show close")
+    p.add_argument("--side", default=None, choices=("front", "back", "left", "right", "top", "bottom"),
+                   help="edit: which side of the region a brush tool works on (default front)")
+    p.add_argument("--at", default=None, metavar="X,Y,Z", help="edit: a point on the figure (metres, its own space; "
+                   "'regions' gives each region's start and end)")
+    p.add_argument("--path", default=None, metavar="X,Y,Z;X,Y,Z", help="edit: a brush stroke, points along it")
+    p.add_argument("--source", default=None, metavar="X,Y,Z", help="clone and heal: where the skin is taken from")
+    p.add_argument("--parts", default=None, metavar="A,B", help="blend_line: the two parts whose meeting line is "
+                   "blended (mesh names, default the head and the body); cover and check: the skin part and the "
+                   "cloth part (default: found by their names)")
+    p.add_argument("--move", default=None, metavar="DX,DY,DZ|up=M,...", help="grab: the move, as three numbers "
+                   "or as up=, down=, forward=, back=, left=, right= (metres, the figure's own left)")
+    p.add_argument("--amount", type=float, default=None, help="length: -0.5..0.5 (-0.15 = 15 percent shorter); width: "
+                   "-0.4..0.4")
+    p.add_argument("--which", default=None, choices=("all", "side", "front", "cloth", "skin"), help="width: round "
+                   "the bone (all), left-right only (side) or front-back only (front); cover: lift the cloth over "
+                   "the skin (cloth, the default) or press the skin under (skin)")
+    p.add_argument("--eye", default=None, choices=("both", "left", "right"), help="eyes, eye_colour: which eye "
+                   "(default both)")
+    p.add_argument("--mode", default=None, choices=("align", "turn", "move"), help="eyes: align (each eye behind the "
+                   "middle of its opening, looking straight ahead; the default), turn (--move left=DEG,up=DEG), "
+                   "move (--move left=M,up=M,forward=M)")
+    p.add_argument("--converge", type=float, default=None, help="eyes align: look at a point this many metres in "
+                   "front instead of straight ahead")
+    p.add_argument("--preset", default=None, choices=("blue", "green", "hazel", "grey", "amber", "brown", "violet",
+                   "custom"), help="eye_colour: the colour (custom: --number hue=245 --number sat=0.2 --number "
+                   "light=0.6); --amount 0..1 how much")
+    p.add_argument("--measure", default=None, choices=("neck", "heads_tall", "shoulders", "head_ratio",
+                   "neck_to_jaw"), help="proportion: what to set (neck: a share of the head; heads_tall; shoulders: "
+                   "in heads; head_ratio: width over height; neck_to_jaw: neck width over jaw width)")
+    p.add_argument("--to", type=float, default=None, help="proportion: the value wanted (e.g. --measure neck --to "
+                   "0.4)")
+    p.add_argument("--by", type=float, default=None, help="proportion: a change of the measure as a share (-0.1: a "
+                   "tenth less)")
+    p.add_argument("--how", default=None, choices=("legs", "torso"), help="proportion heads_tall: by the legs (the "
+                   "default) or by the chest and waist")
+    p.add_argument("--margin", type=float, default=None, help="cover: how far clear of the skin the cloth sits, "
+                   "metres (default 0.002)")
+    p.add_argument("--number", action="append", default=None, metavar="NAME=VALUE", help="edit: any other number "
+                   "of the tool (repeatable)")
+    p.add_argument("--radius", type=float, default=None, help="brush tools: radius in metres")
+    p.add_argument("--strength", type=float, default=None, help="brush tools: 0..1 (inflate -1..1)")
+    p.add_argument("--soft", type=float, default=None, help="brush tools: the soft edge, 0 (hard) .. 1 (soft)")
+    p.add_argument("--width", type=float, default=None, help="blend_line: how far each side "
+                   "of the line is blended, metres (default 0.04)")
+    p.add_argument("--symmetry", action="store_true", help="edit: the same on the other side of the body")
+    p.add_argument("--step", default=None, metavar="JSON", help="edit: the whole step as JSON {tool, place, "
+                   "numbers} (or a file holding it)")
+    p.add_argument("--who", default=None, choices=("hand", "command", "claude"), help="edit: who made the step "
+                   "(default: claude through the connector, else command)")
+    p.add_argument("--dry-run", action="store_true", help="edit: try the step and report it; the list is not "
+                   "changed")
+    p.add_argument("--steps", type=int, default=None, help="undo / redo: how many steps (default 1)")
+    p.add_argument("--from-edits", default=None, metavar="FILE", help="replay: another figure's "
+                   "FIGURE.glb.figure.jsonl (same layout) whose steps are added to this figure's list")
+    p.add_argument("--edits", default=None, metavar="FILE", help="keep the edit list here instead of beside the "
+                   "figure")
+    p.add_argument("--original", action="store_true", help="measure / stills: the figure as it was, without its "
+                   "edits")
+    p.add_argument("--views", default=None, help="stills: comma list of front, side, back, three_quarter, close "
+                   "(default front,side,three_quarter,close)")
+    p.add_argument("--pair", action="store_true", help="stills: also the before/after pair (what moved in cyan)")
+    p.add_argument("--pair-only", action="store_true", help="stills: only the before/after pair (the first of "
+                   "--views)")
+    p.add_argument("--stills", action="store_true", help="edit, replay, export: also write stills of the result "
+                   "and a before/after pair")
+    p.add_argument("--size", type=int, default=None, help="stills: each view's size in pixels (default 512)")
+    p.add_argument("--preview", type=int, default=None, metavar="N", help="stills at N pixels each, returned to the "
+                   "model through the connector (any action)")
+    p.add_argument("--budget-mb", type=float, default=512.0, help="diet: the pictures' budget in MB (default 512)")
+    p.add_argument("--budget-of", default=None, choices=("memory", "file"), help="diet: memory (as a game engine "
+                   "holds them: width x height x 4, with mipmaps; the default) or the file's own bytes")
+    p.add_argument("--floor", type=int, default=None, help="diet: no picture's short side below this (default 256; "
+                   "the head's colour picture 1024)")
+    p.add_argument("--out", default=None, metavar="FOLDER", help="stills: where they go (default outputs/cli); "
+                   "export: where NAME_Studio.glb goes (default beside the figure)")
+    p.add_argument("--tag", default=None, help="export: a word in the name, NAME_TAG_Studio.glb")
+    p.add_argument("--from", dest="from_check", default=None, metavar="CHECK.json", help="mend: the JSON of a check "
+                   "(figure check, check render, skin measure, audit person: each finding names its mend); without "
+                   "it, the figure is checked first")
+    p.add_argument("--only", default=None, metavar="FINDINGS", help="mend: only these findings (comma list of "
+                   "their names or kinds: sheet_edges, open_seam, sleeve, skin_through_cloth, eyes)")
+    p.add_argument("--no-stills", action="store_true", help="mend: no before/after stills")
+    p.add_argument("--pose", default=None, metavar="POSE|JSON", help="check: the garment checked again on the "
+                   "figure posed (arms_down, arms_up, stride, knee_bend, twist, or {region: {forward, apart, "
+                   "twist}}); the file is not changed")
+
     p = sub.add_parser("queue", parents=[common], help=HELP["queue"])
     p.add_argument("action", choices=("add", "start", "status", "list", "cancel"), help="add a job, start held jobs, "
                    "status (all, or one job by id), cancel (a job id, or all)")

@@ -19,7 +19,7 @@ def test_app_starts_with_all_workspaces(tmp_path, monkeypatch):
     app = QApplication.instance() or QApplication([])
     app.setStyleSheet(T.QSS)
     w = M.MainWindow()
-    assert w.stack.count() == len(M.NAV) == 14
+    assert w.stack.count() == len(M.NAV) == 15
     for i in range(w.stack.count()):
         w.nav.setCurrentRow(i)
         app.processEvents()
@@ -609,8 +609,10 @@ def test_person_mask_from_the_panel(monkeypatch):
     fake = {"type": "person", "op": "add", "part": "person", "w": 150, "h": 200,
             "data": mk.encode_bitmap((person * 255).astype(np.uint8)),
             "people": [[[x / 150, y / 200, v] for x, y, v in pts]], "faces": []}
-    monkeypatch.setattr(pl, "find_people", lambda img, e, size=640: dict(fake))
-    monkeypatch.setattr(E, "find_people", lambda img, e, size=640: dict(fake), raising=False)
+    # studio.engine forwards find_people to the pipeline: patch it first, or its "old value" read through the
+    # pipeline would already be the fake, and the fake would stay behind after this test (it broke a later cut-out)
+    monkeypatch.setattr(E, "find_people", lambda img, e, size=640, **k: dict(fake), raising=False)
+    monkeypatch.setattr(pl, "find_people", lambda img, e, size=640, **k: dict(fake))
     page.new_mask("person")
     assert _wait(app, lambda: page.edit.masks and page.edit.masks[0]["shapes"])
     m = page.edit.masks[0]

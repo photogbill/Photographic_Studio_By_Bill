@@ -72,7 +72,7 @@ class JobBar(QFrame):
         h.addWidget(self.cancel_b)
         self._p = _Progress()
         self._p.moved.connect(self._show)
-        self.event: threading.Event | None = None
+        self._cancel_ev: threading.Event | None = None
         self.busy = False
         self.bar.hide()
         self.cancel_b.hide()
@@ -90,8 +90,8 @@ class JobBar(QFrame):
         if self.busy:
             return False
         self.busy = True
-        self.event = threading.Event()
-        ev = self.event
+        self._cancel_ev = threading.Event()
+        ev = self._cancel_ev
         self.say(text)
         self.bar.setValue(0)
         self.bar.show()
@@ -117,8 +117,8 @@ class JobBar(QFrame):
         return True
 
     def cancel(self):
-        if self.event is not None:
-            self.event.set()
+        if self._cancel_ev is not None:
+            self._cancel_ev.set()
             self.cancel_b.setEnabled(False)
             self.say("Cancelling...")
 

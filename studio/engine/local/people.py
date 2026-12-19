@@ -257,7 +257,10 @@ def find(img: np.ndarray, faces: list | None = None, min_conf: float = 0.5) -> d
             down = (chin - top) / max(hgt, 1e-6)
             centre = chin + down * 2.2 * hgt                 # the hips, roughly, below a face
             rois.append({"roi": roi_from_points(centre, centre - down * 3.0 * hgt), "score": 0.0, "variant": "face"})
-    mask = np.maximum(selfie_mask(vs[-1][1]), selfie_mask(vs[0][1])) if len(vs) > 1 else selfie_mask(img)
+    sel = [selfie_mask(vs[-1][1]), selfie_mask(vs[0][1])] if len(vs) > 1 else [selfie_mask(img)]
+    mask = np.maximum.reduce(sel)
+    sources = {"selfie": (sum(sel) / len(sel)).astype(np.float32)}     # for cut-outs: agreement, not max (P.4)
+    weights = {}
     if not rois and mask.max() > 0.5:
         ys, xs = np.nonzero(mask > 0.5)
         cx, cy = float(xs.mean()), float(ys.mean())
@@ -280,7 +283,9 @@ def find(img: np.ndarray, faces: list | None = None, min_conf: float = 0.5) -> d
         close = np.maximum.reduce(masks)
         inside = gaussian_filter((close > 0).astype(np.float32), 2.0)
         mask = close * inside + mask * (1.0 - inside)   # the closer mask where a body crop covers, else the frame's
-    out = {"mask": mask.astype(np.float32), "people": people}
+        sources["pose"] = close.astype(np.float32)
+        weights["pose"] = np.clip(inside, 0.0, 1.0).astype(np.float32)
+    out = {"mask": mask.astype(np.float32), "people": people, "sources": sources, "source_w": weights}
     if multiclass_available():
         with slog.stage("people.parts_model", log, people=len(rois_used)):
             cl = classes(vs[-1][1] if len(vs) > 1 else img)          # the whole photo, for anyone not in a crop
@@ -291,6 +296,7 @@ def find(img: np.ndarray, faces: list | None = None, min_conf: float = 0.5) -> d
             cl /= np.maximum(cl.sum(axis=-1, keepdims=True), 1e-6)
         out["classes"] = cl
         out["mask"] = np.maximum(out["mask"], 1.0 - cl[..., 0]).astype(np.float32)
+        sources["parts"] = (1.0 - cl[..., 0]).astype(np.float32)
     return out
 
 
@@ -360,6 +366,9 @@ def part_alpha(sh: dict, c) -> np.ndarray:
     P0 = map_coordinates(bm, [fy, fx], order=1, mode="nearest").astype(np.float32)
     person = refine(P0, c, max(6.0, 0.003 * c.long))
     part = sh.get("part", "person")
+    if part == "person" and sh.get("decide"):           # a cut-out: decided, not a probability (section P)
+        from .cutout import decide
+        return decide(sh, c)
     if part == "person":
         return person
     if part == "background":

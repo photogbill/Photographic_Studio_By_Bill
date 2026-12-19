@@ -6,7 +6,7 @@ Two engines, chosen automatically (``method="auto"``) or by the person, each wit
   AI Center, Apache-2.0; the ONNX export Carve/LaMa-ONNX, Apache-2.0; trained on Places2, CC-BY 4.0). A generative
   network that sees the whole crop at once (its Fourier convolutions reach across the picture), so it continues
   structure (a horizon, a branch, a wall's edge) through large holes. It runs at 512 x 512 on this PC through the
-  Studio's own NumPy runner, after Convert Models.bat has converted lama_fp32.onnx (put the download in models/).
+  Studio's own NumPy runner, once Optional features (engine/features.py) has downloaded and converted lama_fp32.onnx.
   At 512 px it is soft on a big photo, so its answer is used as the plan and the detail comes from the next engine.
 * **PatchMatch** (Barnes, Shechtman, Finkelstein and Goldman, SIGGRAPH 2009, with the multi-scale completion of
   Wexler, Shechtman and Irani, PAMI 2007: what Photoshop's Content-Aware Fill is built on). Built in, no model: every
@@ -357,6 +357,6 @@ def fill(rgb: np.ndarray, hole: np.ndarray, method: str = "auto", seed: int = 0)
     out = match_grain(enc, out, hole, seed)
     res = decode(np.clip(out, 0, None)) * scale
     res = np.where(hole[..., None], res, rgb).astype(np.float32)
-    txt = " + ".join(used) + (" (LaMa is not installed: Convert Models.bat adds it)" if method in ("auto", "lama")
+    txt = " + ".join(used) + (" (LaMa is not installed: Optional features adds it)" if method in ("auto", "lama")
                               and not use_lama else "")
     return res, {"method": "+".join(used).lower(), "text": txt}

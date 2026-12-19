@@ -9,8 +9,12 @@ import struct
 import sys
 from pathlib import Path
 
-import numpy as np
-import pytest
+# Before numpy loads (studio/__init__.py does the same, but here numpy is imported first): numpy's bundled OpenBLAS
+# crashes with a Windows access violation in an ordinary 3x3 matrix multiply when it runs threads (2026-11-21).
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -27,6 +31,75 @@ from studio import log as slog  # noqa: E402
 
 slog.setup(console_level=None, filename="tests.log")
 
+
+
+_STUCK = None
+
+
+@pytest.fixture(autouse=True)
+def _say_where_a_stuck_test_is(request):
+    """No time limit on a test (the owner, 2026-12-11), but one that runs 20 minutes writes its name and where every
+    thread is into outputs/pytest_logs/stuck_tests.txt, again every 20 minutes, so a hang names itself instead of
+    leaving a silent window. (Its own file: pytest captures standard error until a test ends.)"""
+    import faulthandler
+    global _STUCK
+    if _STUCK is None:
+        d = ROOT / "outputs" / "pytest_logs"
+        d.mkdir(parents=True, exist_ok=True)
+        _STUCK = open(d / "stuck_tests.txt", "w", encoding="utf-8")
+    _STUCK.write(f"running {request.node.nodeid}\n")
+    _STUCK.flush()
+    faulthandler.dump_traceback_later(float(os.environ.get("STUDIO_TEST_WATCHDOG_S", "1200")), repeat=True, file=_STUCK)
+    yield
+    faulthandler.cancel_dump_traceback_later()
+
+
+# ------------------------------------------------------------------------------------------ layout tests on Windows
+# The tests draw the Studio in Qt's off-screen mode. On Windows that mode measures text about twice too wide (Segoe UI
+# 10 pt: a sample line 429 px off-screen against 210 px in a real window, measured on the owner's PC, 2026-12-18), so
+# every "does this panel fit its width" test fails there while the real window is fine. Those tests are skipped on
+# Windows when the off-screen text is measured that wrong, and said so; they still run on Linux, where it is right.
+LAYOUT_TESTS = {"test_panel_fits_its_width", "test_window_fits_small_screens_on_every_page_even_with_a_long_file_name",
+                "test_develop_bar_folds_into_a_menu_when_narrow", "test_infrared_page_builds_empty_and_fits",
+                "test_library_top_bar_fits_1366", "test_the_bar_never_sets_the_window_width",
+                "test_panels_never_cut_their_contents",
+                "test_develop_panel_fits_before_a_photo_is_open_and_with_a_composite_subject",
+                "test_page_builds_empty_and_fits"}
+_MEASURE = (
+    "import sys\n"
+    "from PySide6.QtWidgets import QApplication\n"
+    "from PySide6.QtGui import QFont, QFontMetrics\n"
+    "app = QApplication([])\n"
+    "print(QFontMetrics(QFont('Segoe UI', 10)).horizontalAdvance('Shadows and highlights 0123456789'))\n")
+
+
+def _offscreen_text_too_wide() -> float | None:
+    """Off-screen width over real-window width of the same line of text (Windows only; None when not measured)."""
+    if os.name != "nt" or os.environ.get("QT_QPA_PLATFORM", "offscreen").split(":")[0] != "offscreen":
+        return None
+    import subprocess
+    got = {}
+    for plat in ("offscreen", "windows"):
+        try:
+            r = subprocess.run([sys.executable, "-c", _MEASURE], env=dict(os.environ, QT_QPA_PLATFORM=plat),
+                               capture_output=True, text=True, timeout=120)
+            got[plat] = float(r.stdout.strip().splitlines()[-1])
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            return None
+    return got["offscreen"] / max(got["windows"], 1.0)
+
+
+def pytest_collection_modifyitems(config, items):
+    if not any(getattr(i, "originalname", i.name) in LAYOUT_TESTS for i in items):
+        return
+    ratio = _offscreen_text_too_wide()
+    if ratio is None or ratio < 1.3:
+        return
+    skip = pytest.mark.skip(reason=f"Qt's off-screen mode on Windows measures text {ratio:.1f} times too wide, so a "
+                                   "panel's fit cannot be judged here (checked on Linux)")
+    for i in items:
+        if getattr(i, "originalname", i.name) in LAYOUT_TESTS:
+            i.add_marker(skip)
 
 # ------------------------------------------------------------------------------------------ synthetic scenes
 def scene(h=256, w=384, seed=0) -> np.ndarray:

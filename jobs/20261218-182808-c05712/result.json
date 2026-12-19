@@ -1,0 +1,437 @@
+{
+  "ok": true,
+  "command": "figure",
+  "version": "0.1.22",
+  "outputs": [],
+  "problems": [],
+  "notes": [
+    "open seam in the garment: 56 cm at the right shoulder (open seam)",
+    "open seam in the garment: 28 cm at the left shoulder (open seam)",
+    "open seam in the garment: 25 cm at the left shoulder (open seam)",
+    "open seam in the garment: 22 cm at the left thigh (open seam)",
+    "open seam in the garment: 8 cm at the left upper arm (open seam)",
+    "open seam in the garment: 6 cm at the right thigh (open seam)",
+    "The right iris sits 2.5 mm off the middle of its eye opening: Align centres it.",
+    "The right eye's clear cornea sits 8 degrees off its painted iris (the maker placed them apart); the painted iris is what is aligned.",
+    "The eyes do not look the same way (turned in -3.1 and +4.6 degrees, up -0.8 and -0.2): Align turns both to look straight ahead.",
+    "The neck is short: 0.11 of a head (the guide: 1/3 to 1/2).",
+    "The neck is a little narrower than the jaw, as the guide has it.",
+    "The head is 0.66 as wide as it is tall (the guide: about 2/3).",
+    "The figure is 7.8 heads tall (the guide for adults: 7 to 7.5).",
+    "16 spot(s) of skin through the clothes; the worst 9.0 mm through at [0.2148, 1.3172, 0.0259]"
+  ],
+  "data": {
+    "eyes": {
+      "eyes": [
+        {
+          "side": "left",
+          "centre": [
+            0.0281,
+            1.6414,
+            0.0263
+          ],
+          "radius_m": 0.0146,
+          "gaze_found_by": "painted iris",
+          "turned_in_deg": -3.1,
+          "up_deg": -0.8,
+          "joints": [
+            "Eye_L"
+          ],
+          "iris_off_opening_mm": [
+            0.1,
+            0.5
+          ]
+        },
+        {
+          "side": "right",
+          "centre": [
+            -0.0348,
+            1.6414,
+            0.0265
+          ],
+          "radius_m": 0.0149,
+          "gaze_found_by": "painted iris",
+          "turned_in_deg": 4.6,
+          "up_deg": -0.2,
+          "joints": [
+            "Eye_R"
+          ],
+          "iris_off_opening_mm": [
+            2.4,
+            0.7
+          ]
+        }
+      ],
+      "notes": [
+        "The right iris sits 2.5 mm off the middle of its eye opening: Align centres it.",
+        "The right eye's clear cornea sits 8 degrees off its painted iris (the maker placed them apart); the painted iris is what is aligned.",
+        "The eyes do not look the same way (turned in -3.1 and +4.6 degrees, up -0.8 and -0.2): Align turns both to look straight ahead."
+      ],
+      "height_difference_m": 0.0,
+      "depth_difference_m": -0.0002,
+      "off_centre_m": 0.0104,
+      "between_eyes_m": 0.0629
+    },
+    "skin_through_cloth": {
+      "spots": [
+        {
+          "at": [
+            0.2148,
+            1.3172,
+            0.0259
+          ],
+          "points": 24,
+          "size_m": 0.0656,
+          "through_m": 0.009,
+          "parts": [
+            "Body"
+          ]
+        },
+        {
+          "at": [
+            -0.0186,
+            0.7829,
+            -0.0474
+          ],
+          "points": 18,
+          "size_m": 0.0326,
+          "through_m": 0.0075,
+          "parts": [
+            "Body"
+          ]
+        },
+        {
+          "at": [
+            0.1382,
+            1.2931,
+            0.108
+          ],
+          "points": 30,
+          "size_m": 0.0608,
+          "through_m": 0.0072,
+          "parts": [
+            "Body"
+          ]
+        },
+        {
+          "at": [
+            0.1811,
+            1.3233,
+            0.0437
+          ],
+          "points": 15,
+          "size_m": 0.0494,
+          "through_m": 0.0033,
+          "parts": [
+            "Body"
+          ]
+        },
+        {
+          "at": [
+            0.0051,
+            0.794,
+            0.0179
+          ],
+          "points": 25,
+          "size_m": 0.0413,
+          "through_m": 0.003,
+          "parts": [
+            "Body"
+          ]
+        },
+        {
+          "at": [
+            -0.2109,
+            1.2722,
+            0.021
+          ],
+          "points": 10,
+          "size_m": 0.0284,
+          "through_m": 0.0027,
+          "parts": [
+            "Body"
+          ]
+        },
+        {
+          "at": [
+            -0.126,
+            1.2957,
+            0.1142
+          ],
+          "points": 21,
+          "size_m": 0.0238,
+          "through_m": 0.0026,
+          "parts": [
+            "Body"
+          ]
+        },
+        {
+          "at": [
+            0.1565,
+            1.4411,
+            0.0111
+          ],
+          "points": 3,
+          "size_m": 0.0048,
+          "through_m": 0.0025,
+          "parts": [
+            "Body"
+          ]
+        },
+        {
+          "at": [
+            0.487,
+            0.9044,
+            0.0681
+          ],
+          "points": 2,
+          "size_m": 0.0,
+          "through_m": 0.0006,
+          "parts": [
+            "Body"
+          ]
+        },
+        {
+          "at": [
+            -0.1027,
+            1.2995,
+            0.1344
+          ],
+          "points": 5,
+          "size_m": 0.0082,
+          "through_m": -0.0004,
+          "parts": [
+            "Body"
+          ]
+        },
+        {
+          "at": [
+            0.0093,
+            0.8103,
+            0.035
+          ],
+          "points": 1,
+          "size_m": 0.0,
+          "through_m": -0.0009,
+          "parts": [
+            "Body"
+          ]
+        },
+        {
+          "at": [
+            -0.2116,
+            1.3395,
+            0.0264
+          ],
+          "points": 1,
+          "size_m": 0.0,
+          "through_m": -0.001,
+          "parts": [
+            "Body"
+          ]
+        },
+        {
+          "at": [
+            0.0112,
+            0.7592,
+            -0.0049
+          ],
+          "points": 1,
+          "size_m": 0.0,
+          "through_m": -0.0011,
+          "parts": [
+            "Body"
+          ]
+        },
+        {
+          "at": [
+            0.1196,
+            1.4741,
+            -0.0426
+          ],
+          "points": 1,
+          "size_m": 0.0,
+          "through_m": -0.0012,
+          "parts": [
+            "Body"
+          ]
+        },
+        {
+          "at": [
+            -0.1857,
+            1.4451,
+            -0.0607
+          ],
+          "points": 2,
+          "size_m": 0.0,
+          "through_m": -0.0013,
+          "parts": [
+            "Body"
+          ]
+        },
+        {
+          "at": [
+            0.4912,
+            0.9238,
+            0.0799
+          ],
+          "points": 2,
+          "size_m": 0.0082,
+          "through_m": -0.0014,
+          "parts": [
+            "Body"
+          ]
+        }
+      ],
+      "points": 161
+    },
+    "proportions": [
+      "The neck is short: 0.11 of a head (the guide: 1/3 to 1/2).",
+      "The neck is a little narrower than the jaw, as the guide has it.",
+      "The head is 0.66 as wide as it is tall (the guide: about 2/3).",
+      "The figure is 7.8 heads tall (the guide for adults: 7 to 7.5)."
+    ],
+    "garment": {
+      "garment_parts": [
+        "Costume"
+      ],
+      "open_seams": [
+        {
+          "region": "right shoulder",
+          "length_m": 0.556,
+          "round_deg": 131.0,
+          "along_m": 0.083,
+          "points": 40,
+          "at": [
+            -0.164,
+            1.439,
+            -0.02
+          ],
+          "kind": "open seam"
+        },
+        {
+          "region": "left shoulder",
+          "length_m": 0.279,
+          "round_deg": 142.0,
+          "along_m": 0.018,
+          "points": 29,
+          "at": [
+            0.151,
+            1.432,
+            -0.04
+          ],
+          "kind": "open seam"
+        },
+        {
+          "region": "left shoulder",
+          "length_m": 0.249,
+          "round_deg": 76.0,
+          "along_m": 0.052,
+          "points": 18,
+          "at": [
+            0.26,
+            1.391,
+            -0.03
+          ],
+          "kind": "open seam"
+        },
+        {
+          "region": "left thigh",
+          "length_m": 0.222,
+          "round_deg": 58.0,
+          "along_m": 0.03,
+          "points": 16,
+          "at": [
+            0.021,
+            0.78,
+            -0.034
+          ],
+          "kind": "open seam"
+        },
+        {
+          "region": "left upper arm",
+          "length_m": 0.077,
+          "round_deg": 25.0,
+          "along_m": 0.039,
+          "points": 5,
+          "at": [
+            0.241,
+            1.364,
+            0.013
+          ],
+          "kind": "open seam"
+        },
+        {
+          "region": "right thigh",
+          "length_m": 0.063,
+          "round_deg": 14.0,
+          "along_m": 0.011,
+          "points": 8,
+          "at": [
+            -0.02,
+            0.802,
+            -0.067
+          ],
+          "kind": "open seam"
+        },
+        {
+          "region": "right thigh",
+          "length_m": 0.051,
+          "round_deg": 7.0,
+          "along_m": 0.022,
+          "points": 4,
+          "at": [
+            0.004,
+            0.731,
+            0.011
+          ],
+          "kind": "open seam"
+        },
+        {
+          "region": "left thigh",
+          "length_m": 0.045,
+          "round_deg": 9.0,
+          "along_m": 0.016,
+          "points": 4,
+          "at": [
+            0.008,
+            0.734,
+            0.01
+          ],
+          "kind": "open seam"
+        },
+        {
+          "region": "right shoulder",
+          "length_m": 0.033,
+          "round_deg": 6.0,
+          "along_m": 0.011,
+          "points": 3,
+          "at": [
+            -0.171,
+            1.438,
+            -0.089
+          ],
+          "kind": "open seam"
+        }
+      ],
+      "openings": [
+        {
+          "region": "chest",
+          "length_m": 1.12,
+          "round_deg": 288.0,
+          "along_m": 0.212,
+          "points": 128,
+          "at": [
+            -0.017,
+            1.304,
+            -0.003
+          ],
+          "kind": "cuff, neckline or hem"
+        }
+      ],
+      "loose": [],
+      "notes": []
+    }
+  },
+  "seconds": 6.1
+}

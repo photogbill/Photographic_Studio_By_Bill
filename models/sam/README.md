@@ -9,6 +9,7 @@ Choose the size in Masks > Click-to-select:
 * **Tiny** (shipped): looks at a photo in about 10 seconds on a desktop CPU, once per photo; each click after that is
   instant.
 * **Large**: finer outlines of hair, leaves and thin parts; looks at a photo several times slower. It is too big to
-  ship, so it is made on your PC: put `sam2.1_hiera_large_20260221.zip` in the `models` folder and run
-  `Convert Models.bat` (several minutes, once).
+  ship, so it is made on your PC: press **Optional features** at the bottom of the Studio's sidebar and Install it (it downloads
+  `sam2.1_hiera_large_20260221.zip` itself; 15 to 45 minutes on a desktop CPU, the image encoder's folding is the
+  long part).
 * **Classic**: the Studio's own colour-and-edge method; no model, instant.

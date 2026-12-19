@@ -12,9 +12,9 @@ call "%~dp0tools\ensure_env.bat"
 if errorlevel 1 goto :fail_env
 
 echo.
-echo  Running the self-tests (this can take a few minutes)...
+echo  Running the self-tests (about two hours; the window shows nothing until the end)...
 echo.
-"%PY%" -m pytest -q -p no:cacheprovider tests > "%~dp0logs\tests.log" 2>&1
+"%PY%" -m pytest -q -rfE -p no:cacheprovider tests > "%~dp0logs\tests.log" 2>&1
 set "RC=%errorlevel%"
 powershell -NoProfile -Command "Get-Content -LiteralPath '%~dp0logs\tests.log' -Tail 25"
 echo.

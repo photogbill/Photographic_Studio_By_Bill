@@ -1263,3 +1263,57 @@ was matched too. The solver refused rather than make a wrong model, which is rig
 two views could be placed together", so it now names the closest pair, its numbers and what to do (neighbours 20-30
 degrees apart). Lesson for the coach and the shooting advice: 4 views round a smooth object are too few for any
 feature matcher; the depth cannot help without correspondences.
+
+## 2026-12-11: Cut-out that decides (BUILD_PLAN_PORTRAIT.md section P)
+
+The P.0 portrait (896 x 1152, dark red curtain, gilt frame holding a painted figure; `tests/data/` keeps a 448 px
+copy, not committed). **There is no true alpha for it yet**: the reference is SAM 2.1 Large with Bill's 5 clicks and 4
+corner avoids (coverage 0.628), itself a model, so "IoU" and "SAD" below measure closeness to SAM Large, not truth.
+"Background kept" is the mean alpha where that reference is under 0.05. Linux copy, `outputs/p_bench/`.
+
+| Run (full size) | Coverage | Background kept | IoU at 0.5 | SAD per px | Fully clear |
+|---|---|---|---|---|---|
+| Before: `--person` (0.1.22, max of the finders) | 0.859 | 0.534 | 0.776 | 0.239 | 0.000 |
+| SAM Tiny, Bill's 5 clicks + 4 avoids | 0.651 | 0.026 | 0.980 | 0.046 | 0.020 |
+| New, classic (no SAM), guided edge, colour vote | 0.666 | 0.027 | 0.958 | 0.107 | 0.145 |
+| New, classic, guided, no colour vote | 0.661 | 0.032 | 0.948 | 0.120 | 0.166 |
+| New, classic, closed-form edge | 0.661 | 0.040 | 0.929 | 0.116 | 0.161 |
+| **New default: SAM Tiny from the pose, guided edge** | 0.688 | **0.003** | **0.975** | **0.087** | 0.260 |
+| New, SAM Tiny from the pose, closed-form edge | 0.657 | 0.001 | 0.939 | 0.105 | 0.268 |
+| same, hair gaps "gaps" | 0.656 | 0.002 | 0.939 | 0.105 | 0.267 |
+| same, hair gaps "all" (the whole hair as band) | 0.607 | 0.002 | 0.870 | 0.131 | 0.267 |
+
+Half size (448 x 576, the regression test): before 0.949 coverage, 0.818 background kept; new classic 0.719, 0.082.
+
+The gates of P.10:
+- New `--person` beats old `--person` on every measure: **yes**, at both sizes.
+- New `--person` beats SAM-Tiny-with-clicks on background kept: **yes** (0.003 vs 0.026, no clicks).
+- Closed-form must beat guided on the hair band or it is not the default: **it lost**. Closed-form passes its synthetic
+  test (a known two-colour soft edge, MSE < 0.02), so the solver is right; on dark curls against a dark curtain the
+  local colour model cannot tell them apart and the lower curls and the earring come out half see-through (seen on a
+  green backdrop). The guided edge keeps them solid with no haze on the face. **Guided is the default**; closed-form
+  stays as `--edge closed-form`.
+- Hair gaps (deciding the gaps between ringlets from a colour model of hair and background): "gaps" changed almost
+  nothing; "all" made curls and the temple see-through. **Off by default** (`--hair-gaps none`). The background left
+  inside the ringlets is still the open quality problem; the colour models alone do not separate black hair from a
+  dark red curtain on this picture.
+- The colour vote (two Gaussian mixtures, sure person vs sure background, as a vote in the band; no graph cut) helps
+  the classic path a little (background kept 0.032 to 0.027, IoU 0.948 to 0.958): on by default when SAM is absent.
+
+- P.6, the graph cut (iterated, two 5-component colour mixtures, 4-neighbour contrast edges, SciPy max-flow on the
+  band only, at most 0.25 MP), for machines without SAM: coverage 0.689, background kept **0.078** (vs 0.027 for the
+  colour vote), IoU 0.961, SAD 0.115; it kept curtain patches at the lower right. **Off by default** (`--graph-cut`).
+  Patent check first (P.6): GrabCut's US 7,660,463 is listed by Google Patents as "Expired - Fee Related" (adjusted
+  expiration 2026-03-10, also past); Boykov and Jolly's US 6,973,212 and US 7,536,050 as "Expired - Lifetime".
+  Google's status is an assumption, not a legal conclusion; nobody here is a lawyer.
+
+SAM Large through the new path, run on Bill's PC through the Studio's job queue (2026-12-11 19:30, 154 s, 127 s of it
+SAM looking): coverage 0.681, background kept 0.009, IoU 0.979, SAD 0.083, fully clear 0.249. Against the Tiny
+default (0.688 / 0.003 / 0.975 / 0.087): a hair closer to the clicked SAM Large outline, a little more curtain kept,
+five times slower. Tiny stays the default, as Bill decided.
+
+Not measured yet: true-alpha composites (P.10's bench needs RPG Forge renders or hand-made alphas of Bill's
+portraits);
+time on Windows. Times on the Linux shell: classic about 11-19 s for the whole run, SAM Tiny about 25-29 s (14 s of it
+SAM looking at the photo), the decision itself 1-2 s guided, 4-8 s closed-form.
+

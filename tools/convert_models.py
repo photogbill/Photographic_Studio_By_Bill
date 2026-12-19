@@ -1,6 +1,6 @@
 """Convert downloaded models for the Studio, on this PC (Convert Models.bat runs this).
 
-    python tools/convert_models.py [--force] [--check-only]
+    python tools/convert_models.py [--force] [--check-only] [--only depth|lama|sam-tiny|sam-large]
 
 Looks in the models folder (and the app folder) for downloads it knows, converts each for the Studio's NumPy runner
 and checks the result runs:
@@ -137,7 +137,7 @@ def do_sam(src: str, size: str, force: bool) -> None:
     if not enc or not dec:
         raise RuntimeError(f"{os.path.basename(src)} does not hold an encoder and a decoder .onnx")
     t = time.perf_counter()
-    say(f"SAM 2.1 {size}: folding the image encoder (Large takes a few minutes)...")
+    say(f"SAM 2.1 {size}: folding the image encoder (Large: about 15 to 45 minutes on a desktop CPU, longer while other work runs; leave it be)...")
     folded = fold(enc, os.path.join(d, "encoder_1024.onnx"), {"image": [1, 3, 1024, 1024]})
     say(f"SAM 2.1 {size}: converting the image encoder (16-bit weights)...")
     convert(folded, enc_dst, f16=True)
@@ -232,6 +232,19 @@ def main(argv: list[str]) -> int:
     force = "--force" in argv
     log.info("---- convert_models start: %s (python %s)", " ".join(argv) or "(no options)", sys.version.split()[0])
     found = find_downloads()
+    only = None
+    if "--only" in argv:                                     # one optional feature (the Studio's Install button)
+        i = argv.index("--only")
+        only = argv[i + 1] if i + 1 < len(argv) else ""
+        want = {"depth": ("depth", None), "lama": ("lama", None), "sam-tiny": ("sam", "tiny"),
+                "sam-large": ("sam", "large")}.get(only)
+        if want is None:
+            say(f"--only: no feature called {only!r} (depth, lama, sam-tiny, sam-large)")
+            return 2
+        found = [d for d in found if (d[0], d[2]) == want]
+        if not found:
+            say(f"The download for {only} is not in the models folder yet.")
+            return 1
     if not found:
         say("No model downloads found in the models folder. Put model.onnx (Depth Anything V2 Small), the")
         say("sam2.1_hiera_tiny / sam2.1_hiera_large zips or lama_fp32.onnx (LaMa) there and run this again.")

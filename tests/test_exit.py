@@ -30,17 +30,17 @@ def test_closing_during_a_render_exits_cleanly_and_quickly(tmp_path):
         def init(self):
             real(self)
             def slow():                       # a render still running when the window closes
-                time.sleep(20)
+                time.sleep(90)
             QTimer.singleShot(100, lambda: run_bg(slow, "preview", lambda *a: None))
             QTimer.singleShot(400, self.close)
         M.MainWindow.__init__ = init
         sys.exit(M.run([]))
     """)
     t = time.time()
-    r = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
+    r = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=180)
     dt = time.time() - t
     assert r.returncode == 0, r.stderr[-2000:]
-    assert dt < 12                                        # not held up by the 20 s preview
+    assert dt < 60      # not held up by the 90 s preview (starting the Studio takes 5 to 16 s on a PC)
     assert "Traceback" not in r.stderr
     log = (tmp_path / "l" / "studio.log").read_text(encoding="utf-8")
     assert "app closed (exit 0" in log

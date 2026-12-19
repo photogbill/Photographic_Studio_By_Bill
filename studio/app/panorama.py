@@ -247,7 +247,8 @@ class PanoramaPage(StackPage):
         for path, why in an.problems.items():
             self.tray.set_status(path, "left out", "dropped", why)
         src = {"file": "from the file (cyan)", "typed": "typed (cyan)", "estimated": "estimated from the overlaps "
-               "(amber): type it if you know it", "guessed": "guessed (amber): type it if you know it"}
+               "(amber): type it if you know it", "guessed": "guessed (amber): type it if you know it",
+               "weak": "barely fixed by these overlaps (amber): type the lens's focal length"}
         mm = ""
         try:
             from ..engine.stack.pano import SENSOR_LONG_MM

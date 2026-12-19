@@ -26,7 +26,8 @@ def test_every_import_is_installed_by_requirements():
     import sys
     req = (ROOT / "requirements.txt").read_text(encoding="utf-8").lower()
     names = {"numpy": "numpy", "scipy": "scipy", "rawpy": "rawpy", "tifffile": "tifffile", "PIL": "pillow",
-             "exifread": "exifread", "PySide6": "pyside6", "pytest": "pytest"}
+             "exifread": "exifread", "PySide6": "pyside6", "pytest": "pytest",
+             "shiboken6": "pyside6"}                     # shiboken6 is installed with PySide6
     optional = {"lensfunpy",                          # tried inside try/except; the Studio works without it
                 "astropy", "photutils",               # FITS and the star finder: optional, added by ensure_env
                 "bpy", "mathutils",                   # studio/blender/: scripts that run inside Blender, not the Studio

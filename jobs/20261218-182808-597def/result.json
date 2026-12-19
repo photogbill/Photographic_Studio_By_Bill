@@ -1,0 +1,492 @@
+{
+  "ok": true,
+  "command": "figure",
+  "version": "0.1.22",
+  "outputs": [
+    {
+      "input": "D:\\Polysmith\\work\\full_raven_3\\stages\\40_person_deliver\\model.glb",
+      "output": "D:\\Polysmith\\local\\tmp\\buildg\\probe\\model_diet_Studio.glb",
+      "kind": "figure_glb",
+      "file_mb_before": 87.6,
+      "file_mb_after": 80.7,
+      "memory_mb_before": 589.999,
+      "memory_mb_after": 489.335
+    }
+  ],
+  "problems": [],
+  "notes": [
+    "memory: 589.999 MB -> 489.335 MB (budget 512.0 MB); 4 picture(s) shrunk"
+  ],
+  "data": {
+    "measure": "memory",
+    "budget_mb": 512.0,
+    "before_mb": 589.999,
+    "planned_mb": 489.335,
+    "under_budget": true,
+    "steps": [
+      {
+        "image": 25,
+        "to": [
+          1536,
+          1024
+        ]
+      },
+      {
+        "image": 24,
+        "to": [
+          1536,
+          1024
+        ]
+      },
+      {
+        "image": 23,
+        "to": [
+          1536,
+          1024
+        ]
+      },
+      {
+        "image": 22,
+        "to": [
+          1536,
+          1024
+        ]
+      }
+    ],
+    "pictures": {
+      "0": {
+        "w": 2048,
+        "h": 2048,
+        "file": 2182757,
+        "mime": "image/png",
+        "seen": 0.142047,
+        "floor": 256,
+        "roles": [
+          "normalTexture"
+        ],
+        "parts": [
+          "Body"
+        ],
+        "to": [
+          2048,
+          2048
+        ]
+      },
+      "1": {
+        "w": 2048,
+        "h": 2048,
+        "file": 2863463,
+        "mime": "image/png",
+        "seen": 0.094698,
+        "floor": 256,
+        "roles": [
+          "occlusionTexture"
+        ],
+        "parts": [
+          "Body"
+        ],
+        "to": [
+          2048,
+          2048
+        ]
+      },
+      "2": {
+        "w": 2048,
+        "h": 2048,
+        "file": 2485853,
+        "mime": "image/png",
+        "seen": 0.236745,
+        "floor": 256,
+        "roles": [
+          "baseColorTexture"
+        ],
+        "parts": [
+          "Body"
+        ],
+        "to": [
+          2048,
+          2048
+        ]
+      },
+      "3": {
+        "w": 2048,
+        "h": 1024,
+        "file": 188424,
+        "mime": "image/png",
+        "seen": 0.232762,
+        "floor": 256,
+        "roles": [
+          "baseColorTexture"
+        ],
+        "parts": [
+          "Body"
+        ],
+        "to": [
+          2048,
+          1024
+        ]
+      },
+      "4": {
+        "w": 1024,
+        "h": 1024,
+        "file": 7798,
+        "mime": "image/png",
+        "seen": 0.082277,
+        "floor": 256,
+        "roles": [
+          "metallicRoughnessTexture",
+          "occlusionTexture"
+        ],
+        "parts": [
+          "Eye_L",
+          "Eye_R"
+        ],
+        "to": [
+          1024,
+          1024
+        ]
+      },
+      "5": {
+        "w": 1024,
+        "h": 1024,
+        "file": 273475,
+        "mime": "image/png",
+        "seen": 0.202847,
+        "floor": 256,
+        "roles": [
+          "baseColorTexture"
+        ],
+        "parts": [
+          "Eye_L",
+          "Eye_R"
+        ],
+        "to": [
+          1024,
+          1024
+        ]
+      },
+      "6": {
+        "w": 3072,
+        "h": 2048,
+        "file": 1597667,
+        "mime": "image/png",
+        "seen": 0.152149,
+        "floor": 256,
+        "roles": [
+          "normalTexture"
+        ],
+        "parts": [
+          "Head"
+        ],
+        "to": [
+          3072,
+          2048
+        ]
+      },
+      "7": {
+        "w": 3072,
+        "h": 2048,
+        "file": 2973006,
+        "mime": "image/png",
+        "seen": 0.253582,
+        "floor": 1024,
+        "roles": [
+          "baseColorTexture"
+        ],
+        "parts": [
+          "Head"
+        ],
+        "to": [
+          3072,
+          2048
+        ]
+      },
+      "8": {
+        "w": 3072,
+        "h": 2048,
+        "file": 2142629,
+        "mime": "image/png",
+        "seen": 0.101433,
+        "floor": 256,
+        "roles": [
+          "metallicRoughnessTexture"
+        ],
+        "parts": [
+          "Head"
+        ],
+        "to": [
+          3072,
+          2048
+        ]
+      },
+      "9": {
+        "w": 2048,
+        "h": 2048,
+        "file": 334853,
+        "mime": "image/png",
+        "seen": 0.201308,
+        "floor": 1024,
+        "roles": [
+          "baseColorTexture"
+        ],
+        "parts": [
+          "Head"
+        ],
+        "to": [
+          2048,
+          2048
+        ]
+      },
+      "10": {
+        "w": 512,
+        "h": 512,
+        "file": 58587,
+        "mime": "image/png",
+        "seen": 0.200194,
+        "floor": 1024,
+        "roles": [
+          "baseColorTexture"
+        ],
+        "parts": [
+          "Head"
+        ],
+        "to": [
+          512,
+          512
+        ]
+      },
+      "11": {
+        "w": 1024,
+        "h": 1024,
+        "file": 18609,
+        "mime": "image/png",
+        "seen": 0.206662,
+        "floor": 1024,
+        "roles": [
+          "baseColorTexture"
+        ],
+        "parts": [
+          "Head"
+        ],
+        "to": [
+          1024,
+          1024
+        ]
+      },
+      "12": {
+        "w": 1024,
+        "h": 1024,
+        "file": 196514,
+        "mime": "image/png",
+        "seen": 0.061371,
+        "floor": 256,
+        "roles": [
+          "baseColorTexture"
+        ],
+        "parts": [
+          "Teeth"
+        ],
+        "to": [
+          1024,
+          1024
+        ]
+      },
+      "13": {
+        "w": 1024,
+        "h": 1024,
+        "file": 90369,
+        "mime": "image/png",
+        "seen": 0.061984,
+        "floor": 256,
+        "roles": [
+          "baseColorTexture"
+        ],
+        "parts": [
+          "Tongue"
+        ],
+        "to": [
+          1024,
+          1024
+        ]
+      },
+      "14": {
+        "w": 2048,
+        "h": 2048,
+        "file": 2979867,
+        "mime": "image/png",
+        "seen": 0.793307,
+        "floor": 256,
+        "roles": [
+          "baseColorTexture"
+        ],
+        "parts": [
+          "Costume"
+        ],
+        "to": [
+          2048,
+          2048
+        ]
+      },
+      "15": {
+        "w": 512,
+        "h": 512,
+        "file": 519177,
+        "mime": "image/png",
+        "seen": 0.024,
+        "floor": 256,
+        "roles": [],
+        "parts": [],
+        "to": [
+          512,
+          512
+        ]
+      },
+      "16": {
+        "w": 3072,
+        "h": 2048,
+        "file": 231196,
+        "mime": "image/png",
+        "seen": 0.024,
+        "floor": 256,
+        "roles": [],
+        "parts": [],
+        "to": [
+          3072,
+          2048
+        ]
+      },
+      "17": {
+        "w": 3072,
+        "h": 2048,
+        "file": 342055,
+        "mime": "image/png",
+        "seen": 0.024,
+        "floor": 256,
+        "roles": [],
+        "parts": [],
+        "to": [
+          3072,
+          2048
+        ]
+      },
+      "18": {
+        "w": 3072,
+        "h": 2048,
+        "file": 470932,
+        "mime": "image/png",
+        "seen": 0.024,
+        "floor": 256,
+        "roles": [],
+        "parts": [],
+        "to": [
+          3072,
+          2048
+        ]
+      },
+      "19": {
+        "w": 3072,
+        "h": 2048,
+        "file": 301216,
+        "mime": "image/png",
+        "seen": 0.024,
+        "floor": 256,
+        "roles": [],
+        "parts": [],
+        "to": [
+          3072,
+          2048
+        ]
+      },
+      "20": {
+        "w": 3072,
+        "h": 2048,
+        "file": 1640758,
+        "mime": "image/png",
+        "seen": 0.024,
+        "floor": 256,
+        "roles": [],
+        "parts": [],
+        "to": [
+          3072,
+          2048
+        ]
+      },
+      "21": {
+        "w": 3072,
+        "h": 2048,
+        "file": 4316594,
+        "mime": "image/png",
+        "seen": 0.024,
+        "floor": 256,
+        "roles": [],
+        "parts": [],
+        "to": [
+          3072,
+          2048
+        ]
+      },
+      "22": {
+        "w": 3072,
+        "h": 2048,
+        "file": 121113,
+        "mime": "image/png",
+        "seen": 0.024,
+        "floor": 256,
+        "roles": [],
+        "parts": [],
+        "to": [
+          1536,
+          1024
+        ]
+      },
+      "23": {
+        "w": 3072,
+        "h": 2048,
+        "file": 86704,
+        "mime": "image/png",
+        "seen": 0.024,
+        "floor": 256,
+        "roles": [],
+        "parts": [],
+        "to": [
+          1536,
+          1024
+        ]
+      },
+      "24": {
+        "w": 3072,
+        "h": 2048,
+        "file": 6633241,
+        "mime": "image/png",
+        "seen": 0.024,
+        "floor": 256,
+        "roles": [],
+        "parts": [],
+        "to": [
+          1536,
+          1024
+        ]
+      },
+      "25": {
+        "w": 3072,
+        "h": 2048,
+        "file": 4185007,
+        "mime": "image/png",
+        "seen": 0.024,
+        "floor": 256,
+        "roles": [],
+        "parts": [],
+        "to": [
+          1536,
+          1024
+        ]
+      }
+    },
+    "memory_before_mb": 589.999,
+    "memory_after_mb": 489.335,
+    "file_before_mb": 37.2,
+    "file_after_mb": 80.7,
+    "file_before_mb_whole": 87.6
+  },
+  "seconds": 4.42
+}

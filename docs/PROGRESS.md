@@ -1,5 +1,45 @@
 # Build progress
 
+## Mend: tools that fix what Check finds (2026-12-19)
+
+All fifteen of `BUILD_PLAN_MEND.md` built in its revised order (its Status has each tool's test, the readings taken and
+what each did on the 3-D tool's real faults): `figure check` names a mend for each finding and `figure mend` keeps only
+the mends that help; even_seams, heal_auto, turn, pose_match, close_seam, relax, hem, symmetry, mass, fit_outline and
+decast as edit steps; `check render --surface`, `check picture --portrait`, `figure check --pose`. On the real suited
+singer: the head's sheet faults 37 to 0 (brows and moustache held), the palm's spot gone, open seams 2.39 m to 0.26 m,
+spots of skin through the cloth 10 to 3; the sleeve turn was taken back (it bares the forearms). Quick tests on a Linux
+copy only; not run on Windows.
+
+Later the same day: `skin measure`, `check render` and `audit person` name their mends too (`skin_match` is a new
+step), the Figure section has a **Mend** group (Check, Mend the ticked, one press per tool, Turn, Set arms, Mass, Fit
+to a picture), and `fit_outline` was tried on a real bare body (a fault found and fixed: it took the body's middle
+from the hips joint).
+
+## Figure: touching up rigged 3-D figures (2026-12-17 night, overnight, nobody at the keyboard)
+
+Built all six parts of `BUILD_PLAN_FIGURE.md` (its Status has the detail, the readings taken and the measurements):
+the engine (`studio/engine/figure/`: lossless GLB patching, the edit list beside the figure, regions from the rig's
+weights and the maker's marks, measurements against the figure-drawing guide), the shape tools (grab, smooth,
+inflate / deflate, length, width; joints and animations follow a length change, face shapes follow the field tools),
+stills without a window, the `figure` command (MCP `studio_figure` by itself), the **Figure** sidebar section (OpenGL
+through Qt, the engine's still without it), skin touch-up (soften, clone, heal on the surface, blend the line
+between two parts). 27 new quick tests pass on the Linux copy; not run on Windows. On a real delivered figure: the
+export validates and the 3-D tool's own reader loads it unchanged but for the moved points; the neck was already
+inside the guide (0.30 of a head); blending the neck line halved the colour step next to it but the line still
+shows; the blocky chest is one colour per triangle in the figure's own layout. Not checked: the owner's graphics
+card (software OpenGL here drew 19 ms a frame) and a Godot import (Blender 5.3 imports the export: every mesh,
+bone, shape key, action and picture).
+
+Added the same night at the owner's request (plan section 2): **Eyes** (Check; Centre and align puts each eye
+behind the middle of its opening, looking straight ahead and level, eyeball, iris and cornea turned together; Colour
+the iris), **Skin through clothes** (Find; Fix all lifts the garment just clear of the skin) and **Proportions by
+target** (neck in heads, height in heads by legs or torso, shoulders in heads, head width over height, neck against
+jaw: the change is worked out and measured). On the real figure the right eye looked 31 degrees aside with its
+cornea 28 degrees off its iris; after Align both look straight out, irises within 0.1 mm of the middle of their
+openings. Four spots of skin through the shoes were found and covered. The same edits replayed and exported on Windows with the PC's own Python, and Blender 5.3 loads the export whole. 8 more quick tests (35 figure tests in all).
+Fixed: the shared working bar's `event` attribute shadowed Qt's and printed errors on close. Next: the owner opens
+a delivered figure in Figure and says what an artist's hand still misses.
+
 ## Paint workspace W1: panels that never cut their contents (2026-11-30, chat session with Bill)
 
 Built W1 of `BUILD_PLAN_PAINT_WORKSPACE.md` (its Status note has the detail): every Paint panel can be made as narrow
@@ -1230,3 +1270,45 @@ push scripts could not be run at all there: Bill runs them once before pushing.*
     bundle, flare, tile_flatten, pano, stack_pages, depth_stack, dp3d, cli_tools, mcp_server, jobqueue all pass on the
     Linux copy. Not run: the whole suite on Windows; test_scan's slow solver tests (the Linux shell cuts at three
     minutes; they use scan/sift.py's own matcher, untouched); M7, Bill's real pavement set.
+
+- 2026-12-11: **Optional features** built (`studio/engine/features.py`, `studio/app/features.py`, the sidebar button,
+  `studio-cli features`, `tools/convert_models.py --only`, `tests/test_optional_features.py`): SAM 2.1 Large / Tiny,
+  LaMa and Depth Anything V2 Small are installed with one button each (download from Hugging Face, the converter's
+  tools into the app's Python, convert, check). Not run yet on Bill's PC: the tests and a real install from the
+  button (SAM Large is already converted there, so it shows Installed).
+
+- 2026-12-11 (evening): **Cut-out that decides, BUILD_PLAN_PORTRAIT.md section P** (Bill placed it ahead of the rest
+  of M). Built: `studio/engine/local/cutout.py` (P.3 body envelope from the 33 points and the face oval, hair zone
+  1.2 x head width; P.4 agreement by weighted geometric mean of the selfie, pose and parts maps, SAM prompted from
+  the pose with a box (`sam.decode(box=)`, `engine.person_sam`); P.2 trimap; P.5 guided edge (default), closed-form
+  matting in the band with the hair model's data term, blur-fusion colour decontamination; the photo's own colour
+  model as a vote in the band (P.6's colour half, no graph cut); P.7 check and report). `people.find` keeps each
+  finder's own map; `find_people(cutout=True)` stores them; `part_alpha` dispatches a shape with `"decide": True`
+  (old Person masks render exactly as before). CLI: `cutout --person` decides by default; `--model`, `--who`,
+  `--edge`, `--hair-gaps`, `--make trimap`, `--probability`, `--decontaminate`; JSON `method`, `edge`, `band_share`,
+  `envelope_coverage`, `warnings`. Tests: `tests/test_cutout_decides.py` (8: envelope, agreement, trimap, closed-form
+  on a known matte, decontamination, the check, adjustment masks untouched, the P.0 portrait from `tests/data`).
+  Numbers: docs/RESULTS.md (2026-12-11, P). Run on the Linux copy: test_cutout_decides, test_cli_tools (cutout,
+  schema), test_mcp_server, test_optional_features (7/7). `test_people::test_runner_matches_reference_on_the_hair_model`
+  failed there (5071 vs 4733; tinynet was not touched: probably that shell's NumPy, check in Run Tests).
+  Later the same evening: P.6 patent check (GrabCut and Boykov-Jolly patents listed as expired) and the graph cut
+  built (`--graph-cut`, off: it lost to the colour vote on P.0); P.8 partly: `studio/app/cutout_view.py` (Masks >
+  Person > Cut out..., Save cut-out, Use as the mask), `engine.person_cutout`, `tests/test_cutout_view.py` (3,
+  offscreen); test_app's start-up and masks tests pass. Not done: the band slider and + / - brushes, the Export
+  dialog's option, the P.10 bench with true alpha (needs RPG Forge renders), SAM Large through the new path (the
+  Linux shell stops at three minutes).
+
+- 2026-12-18 (overnight): **Check, BUILD_PLAN_CHECK.md** (the owner: "redundancy makes up for small models; check
+  before spending, and have two independent measures agree"). Built, all as commands (the connector gets them by
+  itself): `check picture | pose | render` (`studio/engine/check/`), the skin model (`studio/engine/local/skinmodel.py`,
+  BUILD_PLAN_SKIN_MODEL K1 and K2) with `skin [split] | measure | match`, `flatten` (`studio/engine/local/flatten.py`),
+  `figure diet` and open seams / loose pieces / the swing test in `figure check` (`studio/engine/figure/diet.py`,
+  `seams.py`, `pose.py`), `audit person`. Verdicts pass / redo / look with reasons; every number measured (cyan) or
+  estimated (amber); a redo needs two measures that agree; an unreadable picture is `look`, never `pass`. Tried on the
+  3-D tool's real failures: the four-armed start picture (redo), the wrong-sex bare picture (redo against its dressed
+  picture: not the same person; the build ratios alone do not tell it), the arms held differently under a sleeve
+  (redo, 3.4 degrees), the open sleeve on the delivered figure (redo, cloth missing on the left forearm), the chest
+  lighter than the face (redo in the still); plainly right start pictures pass. Its Status section has every number,
+  what was found on the way and what is not checked. Tests: test_check (9), test_skinmodel (8), test_check_figure (1),
+  test_cli_tools +13, on made-up data (tests/check_synth.py). Not run yet: on Windows, through the connector; K4 (the
+  skin views in Portrait); the patent look-up before D.1's shine solver ships.

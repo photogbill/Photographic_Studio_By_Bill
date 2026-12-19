@@ -1,0 +1,19 @@
+{
+  "id": "20261218-182808-c05712",
+  "title": "probe figure check dancer",
+  "argv": [
+    "figure",
+    "check",
+    "D:\\Polysmith\\work\\full_raven_3\\stages\\40_person_deliver\\model.glb"
+  ],
+  "state": "done",
+  "added": "2026-12-18 18:28:08",
+  "seq": 1797636488.1355486,
+  "started": "2026-12-18 18:28:10",
+  "pid": 70148,
+  "finished": "2026-12-18 18:28:19",
+  "seconds": 8.9,
+  "exit": 0,
+  "ok": true,
+  "outputs": 0
+}

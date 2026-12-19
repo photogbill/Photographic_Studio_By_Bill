@@ -1,0 +1,41 @@
+{
+  "ok": true,
+  "command": "cutout",
+  "version": "0.1.22",
+  "outputs": [
+    {
+      "output": "D:\\Analyst_Toolkit\\Photographic Denoiser\\outputs\\p_bench\\large\\render_2_Mask_Studio.png",
+      "kind": "mask",
+      "bits": 16,
+      "input": "D:\\RPG_Forge\\out\\20261211-171403-pw_madam_artuni-cdb9\\01_render\\render_2.png",
+      "width": 896,
+      "height": 1152,
+      "coverage": 0.6805,
+      "method": "sam-large",
+      "edge": "guided",
+      "band_share": 0.3196,
+      "envelope_coverage": 1.319,
+      "warnings": []
+    },
+    {
+      "output": "D:\\Analyst_Toolkit\\Photographic Denoiser\\outputs\\p_bench\\large\\render_2_Cutout_Studio.png",
+      "kind": "cutout",
+      "alpha": "straight",
+      "input": "D:\\RPG_Forge\\out\\20261211-171403-pw_madam_artuni-cdb9\\01_render\\render_2.png",
+      "width": 896,
+      "height": 1152,
+      "coverage": 0.6805,
+      "method": "sam-large",
+      "edge": "guided",
+      "band_share": 0.3196,
+      "envelope_coverage": 1.319,
+      "warnings": []
+    }
+  ],
+  "problems": [],
+  "notes": [
+    "the edge band was decided by SAM 2.1 Large, prompted from the body points",
+    "render_2.png: busy background: the person finders saw a person over 48% of it; the body's outline and SAM cleared it"
+  ],
+  "seconds": 152.01
+}

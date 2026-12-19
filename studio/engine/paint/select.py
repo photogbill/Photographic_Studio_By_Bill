@@ -38,7 +38,7 @@ def subject(doc, x, y, key=None):
     size = sam.choose(None)
     if size is None:
         raise SelectProblem("Subject select needs the SAM model in the Studio's models folder (the Studio comes with "
-                            "SAM 2.1 Tiny; Convert Models.bat makes Large).")
+                            "SAM 2.1 Tiny; Optional features adds Large).")
     px = doc.composite(background=True)
     a = px[..., 3:4]
     rgb = np.clip(np.where(a > 0, px[..., :3] / np.maximum(a, 1e-8), 1.0), 0, 1).astype(np.float32)

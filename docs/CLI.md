@@ -66,7 +66,7 @@ The recipe is the Studio's own Edit, as JSON, holding only what differs from the
 | `match --to REF` | Colour match to a reference picture, or to a look profile. `--amount 0..1.5`. |
 | `look-profile PICTURES --save FILE.json` | Measure a look profile (nine colour statistics) from reference pictures. |
 | `depth --make map,view,normals,layers` | 16-bit depth map (near = white), coloured view, normal map (`--normals-y up|down`), or `--layers N` RGBA layers, 1 = farthest, that stack back into the picture. `--cuts` sets where they divide; `--fill` makes layer 1 a whole background plate. Estimated from one picture. |
-| `cutout` | A subject with a soft edge as RGBA (straight alpha), or `--make mask`. Select with `--person [part]`, `--click U,V` / `--avoid U,V` (`--model classic|tiny|large`), `--depth-range`, `--luminance LO,HI`, `--colour HUE,WIDTH`, `--skin`, `--shape JSON`; `--combine`, `--invert`, `--feather`, `--hard 0.5` (firm edge for leaves and fences). |
+| `cutout` | A subject with a soft edge as RGBA (straight alpha), or `--make mask`. `--person` (the whole person) is a **decided** cut-out: see "Cut-outs of people" below. Select with `--person [part]`, `--click U,V` / `--avoid U,V` (`--model classic|tiny|large`), `--depth-range`, `--luminance LO,HI`, `--colour HUE,WIDTH`, `--skin`, `--shape JSON`; `--combine`, `--invert`, `--feather`, `--hard 0.5` (firm edge for leaves and fences). |
 | `find --what ...` | Data, no file: `size, info, stats, faces, people, bodies, dust, flare, crops, subject, red-eyes, blemishes, hdr, jpeg, infrared, depth`. `bodies`: each person's parts for body sculpting (centre line, outline distance each side, measured or estimated). |
 | `stack focus|superres|pano FRAMES` | A focus bracket, a burst, or a panorama into one linear 32-bit file. Finish it with `edit`. Tool settings with `--set` (listed under `stack` in the schema). Focus only: `--make merge,depth,surface` (default `merge`): the surface files for games, below. |
 | `dualpixel --make report,depth,half1,half2,hdr,anaglyph,sbs,wiggle,surface,near-check` | What a Canon Dual Pixel RAW can make. Its depth is measured, not estimated. `surface`: the same five files and JSON as a stack, from the one photo's own offsets. |
@@ -77,6 +77,8 @@ The recipe is the Studio's own Edit, as JSON, holding only what differs from the
 | `blender FILE.json|FILE.glb [--open]` | A Blender scene from a surface, model or glb (`NAME_Studio.blend`). |
 | `cutout --depth-measured [--click U,V]` | The subject by its measured depth (a stack's result or a Dual Pixel RAW). |
 | `schema [NAME]`, `looks` | What exists. |
+| `features list`, `features install ID` | Optional features: the models the Studio does not ship (`sam-large`, `sam-tiny`, `lama`, `depth`). `install` downloads from the model's own page, adds the converter's tools to the app's Python once, converts and checks it; resumable. The same as the Studio's **Optional features** button. SAM 2.1 Large takes 15 to 45 minutes: from MCP, use `queue add features install sam-large`. |
+| `figure ACTION FIGURE.glb` | Rigged 3-D figures (GLB from a 3-D tool): look, measure and touch up while the rig, face shapes and pictures stay valid (points only move). `info` (parts, joints, shapes, pictures, which way it faces, the tools with what each is best for and weak at), `regions` (head, jaw, neck, shoulders, chest, waist, hips, arms, legs, hands, feet from the rig's own weights; the maker's marks as `mark:NAME`), `measure` (head height, neck length as a share of the head, widths, shoulders, heights in heads, against the figure-drawing guide), `check` (eyes, skin through the clothes, proportions), `edit` (one step: `--tool grab|smooth|inflate|length|width|proportion|eyes|eye_colour|cover|heal|clone|soften|blend_line`, and the mends `even_seams|heal_auto|turn|pose_match|close_seam|relax|hem|symmetry|mass|fit_outline|decast`), `mend` (every mend a check names, kept only when it helps; see "Mends" below), `undo`, `redo`, `replay --from-edits OTHER.glb.figure.jsonl`, `stills` (front, side, three-quarter, close, `--pair` before/after), `export` (`NAME_Studio.glb`, beside the figure). See "Figures" below. |
 | `batch JOBS.json` | Many commands in one start. Each job is a list of arguments, a command-line string, or `{"id", "args"}`; each job's result comes back under `jobs`. `--stop-on-error`. |
 
 ## Surfaces for games (Depth Stack)
@@ -207,6 +209,32 @@ white at the tip, for a wind shader). The atlas: `NAME_foliage_atlas_colour|albe
 shelf packed, one layout for every map) and `NAME_foliage_atlas_Studio.glb`. `NAME_foliage_Studio.json`
 (`"studio_foliage": 1`): each leaf's size in mm when known, its pivot (the stem: the leaf's lowest point), its atlas
 rectangle in UV, how each map was made (thickness is a constant until a back-lit frame can measure it), Godot notes.
+
+### Cut-outs of people: `cutout --person` (BUILD_PLAN_PORTRAIT.md section P, 2026-12-11)
+
+`cutout PICTURE --person` is a decision, not a probability: sure person (cyan) where the body outline and the person
+finders agree, sure background (cyan) outside the body outline drawn from the 33 body points (grown for hair) or where
+SAM and the finders say no, and a band (amber) round the edge solved from the photo's own colours. Sure zones are
+exactly 1 and 0. `--person PART` (hair, skin, face, ...) and every other selection keep the soft mask they had.
+
+| Option | What it does | Best for / weak at |
+|---|---|---|
+| `--model tiny` (default when installed) | SAM 2.1 Tiny, prompted from the body points, decides the band | fast (about 15-30 s to look at a photo); softer on fine flyaways than Large |
+| `--model large` | SAM 2.1 Large decides the band | the finest edges; about 2 minutes to look at a photo |
+| `--model classic` (default without SAM) | the person finders by agreement (geometric mean, not max) plus the photo's own colour model | no model to install; a wider, less sure band on dark busy backgrounds |
+| `--edge guided` (default) | the band solved by a guided filter with the photo as guide | fast; won on the P.0 portrait (docs/RESULTS.md) |
+| `--edge closed-form` | closed-form matting (Levin, Lischinski, Weiss 2008) in the band, with the hair model's map as a data term | can do better on light, clean backgrounds; on dark hair against a dark background it leaves curls half see-through |
+| `--who largest` (default) / `all` | the largest person (a portrait's sitter) or everyone found | a figure in a painting or poster is dropped with `largest`, and noted |
+| `--graph-cut` | without SAM: relabel a wide band by an iterated graph cut on the photo's colours (GrabCut's idea; its patent is listed as expired) | experimental: kept more curtain than the colour vote on the bench |
+| `--hair-gaps none` (default) / `gaps` / `all` | experimental: also decide the gaps between curls from the colours | did not beat `none` on the bench |
+| `--decontaminate` (default) / `--no-decontaminate` | RGBA: the subject's own colour in the edge (blur-fusion foreground estimation), not the background's | |
+| `--make trimap` | the trimap PNG: 0 background, 128 band, 255 person | |
+| `--probability` | the old soft person probability (what an adjustment mask uses) | keeps the background on busy pictures |
+
+The result entries gain `method` (`sam-tiny`, `sam-large` or `classic`), `edge`, `band_share` (the band over the
+subject: how unsure the Studio was), `envelope_coverage` (coverage over the body outline's own area) and `warnings`
+(the background was busy and the finders believed it was the person; the cut-out is much smaller than the body).
+Notes say what was dropped (a second figure) and what decided the band.
 
 ### Cut-outs by measured depth: `cutout --depth-measured`
 
@@ -366,6 +394,247 @@ near and far had to be swapped), whether it was orthorectified or nudged, the co
 `NAME` is `FIRST_to_LAST_Mosaic`. Output kinds: `surface_*` as above, `mosaic_misfit`, `mosaic_coverage`,
 `mosaic_piece`. A set that cannot be made (fewer than two views, no overlap) is a usage error (exit 2) said plainly.
 
+## Figures: `figure` (BUILD_PLAN_FIGURE, 2026-12-17)
+
+A rigged figure (GLB: skeleton, skin weights, face shapes, materials, pictures) is touched up without changing what
+makes it work: **points only move**. No point, face, bone, weight, face shape or texture coordinate is added or
+removed, so the figure goes straight back to the tool that made it. The window's Figure section, this command and
+the MCP tool `studio_figure` all call the same engine (`studio/engine/figure/`).
+
+* **The original is never changed.** Each step goes into a list beside the figure, `FIGURE.glb.figure.jsonl`, one
+  JSON line per stroke or command: tool, place, numbers, who made it (`hand`, `command`, `claude`), when, and
+  whether it is done or undone. `undo` / `redo` step through it; `replay --from-edits` adds another figure's steps
+  (the same layout: the same parts with the same point counts). `export` writes `NAME_Studio.glb` beside the
+  figure (`--out` elsewhere): the original's bytes with only the edited ones changed.
+* **Places**: `--region` takes the names `regions` lists (`neck`, `shoulders`, `shoulder_l`, `left forearm`,
+  `mark:NAME` ...); a brush tool given a region works on its `--side` (front, back, left, right, top, bottom) at
+  its middle; `--at X,Y,Z` and `--path "X,Y,Z;X,Y,Z"` give exact places (metres, the figure's own space, +y up;
+  `regions` gives each region's start and end). Left and right are the figure's own. A list that starts with a minus
+  sign needs the `=` form: `--path="-0.08,1.25,0.07;0.08,1.25,0.07"` (the connector always passes it so).
+* **Shape tools** (each `--radius` m, `--strength`, `--soft`, `--symmetry`):
+  `grab --move up=0.005,forward=0.002` (or three numbers; capped at 0.6 of the radius times the soft edge so the
+  surface never folds), `smooth`, `inflate` (`--strength` below 0 deflates), `length --region neck --amount
+  -0.15` (15 percent shorter, along its bone; the joints and every animation's translation keys move with it),
+  `width --region waist --amount -0.05 [--which side|front]`. Shoulders too wide: `length --region shoulders
+  --amount -0.1`.
+* **Proportions by target** (`proportion`): `--measure neck --to 0.40` (neck length as a share of the head),
+  `--measure heads_tall --to 7.5 [--how legs|torso]`, `--measure shoulders --to 1.75` (in heads), `--measure
+  head_ratio --to 0.65` (width over height), `--measure neck_to_jaw --by -0.05` (`--by`: a change as a share). The
+  change is found by trying it and measuring; the result says before, target and after. The list keeps the
+  target, so a replay onto another figure makes that figure's own change. Percent changes stay `length` / `width`.
+* **Eyes**: `check` reports each eye's turn and tilt in degrees, how far each iris sits from the middle of its
+  opening, and a height difference. `edit --tool eyes` (mode `align`, the default) centres each eye behind the
+  middle of its opening and turns it to look straight ahead, level (`--converge 0.6` to look at a point 0.6 m in
+  front; `--eye left` for one). `--mode turn --eye left --number left=4 --number up=-1` turns by degrees, `--mode
+  move` moves (metres). The eyeball, iris and clear cornea each turn to the same direction, so parts the maker
+  placed apart come together; the eye bones move with them. `--tool eye_colour --preset
+  blue|green|hazel|grey|amber|brown|violet --amount 0.85` (or `custom` with `--number hue=200 --number sat=0.2
+  --number light=0.55`) recolours the iris in the picture, keeping its pattern and the dark pupil.
+* **Skin through clothes**: `check` lists each spot where the body comes out through a garment (where, how far,
+  which part). `edit --tool cover` lifts the cloth just clear of the skin at each spot (`--which skin` presses the
+  skin under instead; `--margin 0.002` metres clear). Skin and cloth are told apart by the parts' names; `--parts
+  Body,Dress` names them when the names say nothing.
+* **Skin tools** (the base-colour picture, worked out on the surface so they cross picture seams): `soften`,
+  `clone --at ... --source X,Y,Z`, `heal --at ... --source ...`, `blend_line --parts Head,Body --width 0.04`
+  (the line where two parts meet, both sides brought to their common colour).
+* **Never blind**: `--stills` (edit, replay, export) or `--preview N` (any action; the connector returns the
+  pictures) writes `NAME_stills_Studio.jpg` (front, side, three-quarter and close on the region) and
+  `NAME_before_after_Studio.jpg` (before, after, and what moved in cyan). `stills --pair-only --views side --region
+  neck` gives one before/after from one view.
+* **Measure** reads chin and pit of the neck on the front centre-line profile (amber: estimated) and widths and
+  heights straight off the points (cyan: measured), and says plainly how they sit against the guide: neck 1/3 to
+  1/2 of a head, a little narrower than the jaw, head about 2/3 as wide as tall, adults 7 to 7.5 heads.
+* **Long work** (an export with skin edits on a large figure, a long replay): from MCP, `studio_queue_add` with
+  `studio_figure` and the same arguments (`who: "claude"`, since a queued job runs as a plain command).
+
+```
+studio-cli figure measure model.glb --json
+studio-cli figure edit model.glb --tool length --region neck --amount -0.15 --stills
+studio-cli figure edit model.glb --tool blend_line --parts Head,Body --width 0.04 --preview 384
+studio-cli figure check model.glb
+studio-cli figure edit model.glb --tool eyes --stills --region head
+studio-cli figure edit model.glb --tool eye_colour --preset green
+studio-cli figure edit model.glb --tool cover
+studio-cli figure edit model.glb --tool proportion --measure heads_tall --to 7.5
+studio-cli figure undo model.glb
+studio-cli figure export model.glb --stills
+```
+
+## Checks: `check picture | pose | render` (BUILD_PLAN_CHECK, 2026-12-18)
+
+Made so a tool that makes 3-D people in steps can check each step **before** it spends on the next. Every check
+gives one plain verdict, `pass`, `redo` (plainly wrong: do not spend on it) or `look` (a person should look: a measure
+near its limit, measures that disagree, or a picture the finders could not read), with `reasons`, one plain line
+each. Every number says how it was got: `{"value", "how": "measured" | "estimated", "colour": "cyan" | "amber"}`. **A
+redo needs two independent measures that agree**; one alone gives `look`. A picture the body finder cannot read is
+`look` with `readable: false` and why, never `pass`. Each writes a picture of what it found (`NAME_check_Studio.jpg`,
+`_pose_`, `_render_`; `--no-view` for none; `--out FOLDER`). Limits: `--set NAME=VALUE` (`schema` lists them under
+`check.limits`).
+
+* `check picture PICTURE [--brief JSON] [--like DRESSED]`: one whole person head to feet (not touching the frame),
+  facing the camera, arms clear (the angle at each shoulder, and background between arm and body), legs apart
+  (background between the shins; a skirt that hides them is `look`, not `redo`), proportions in heads (the eye line
+  halves the head; adults 7 to 7.5, the neck 1/3 to 1/2 of a head, the head about 2/3 as wide as tall: estimated,
+  so `look` at most), build as ratios (`shoulders_to_hips`, `waist_to_hips`, each against the height), the hair above
+  the crown in heads, and **extra limbs** by three counts: arcs round each shoulder at the forearms' distance, rows
+  across the body from the chest to below the hips, and the outline outside the body's own outline (drawn from the
+  points). `--brief` holds the picture to numbers, e.g. `{"shoulders_to_hips": [1.35, 1.7], "heads_tall": [7, 7.8],
+  "hair": "short"}`. `--like` asks whether the dressed picture shows the same person (below).
+  Best for a whole person standing, facing the camera, arms out, on a plain or quiet background; weak at side views,
+  long skirts or capes (legs and build estimated), hats and tall hair.
+* `check pose BARE DRESSED`: joint by joint (shoulders, hips, and the bends at elbows and knees) the angle in each
+  picture and the difference, where the wrist and ankle moved (torso lengths), the difference in scale and position,
+  and `worst_joint`. **Under a sleeve or trouser leg the limits are tight** (redo from 3 degrees, when the wrist moved
+  too): a garment cut from a dressed picture whose arms sit 3 degrees off the body's comes out open. A joint is
+  estimated (`estimated_joints`) when the finder is unsure of it or loose cloth hides it (the dressed outline across
+  the limb 1.6 times the bare one's); estimated joints are never a redo alone. **The same person**: the face's shape
+  (Procrustes distance of the face meshes) and the skin (face and hands, OKLab); not the same person when shape and
+  skin both differ, another skin when face and hands agree. Foreshortening (an arm brought forward) is reported in
+  degrees, estimated, not judged. Best for a bare and a dressed picture of one generated person; weak at limbs pointing
+  at the camera and wide robes.
+* `check picture ... --points`: the result also holds the body finder's 33 points and the face mesh's 468 points
+  (`data.points`, pixels; `data.points_like` for the `--like` picture), for a program that lines pictures up itself.
+* `check render STILL PICTURE [--height-m 1.85] [--skip-above-crown]`: the still is lined up on the picture by the body points (a
+  similarity fit; `fit_rms_cm` says how well), then part by part (head, torso, upper arms, forearms, hands, thighs,
+  shins, feet): the outline the still lacks and has extra (cm thick, share of the part), **cloth missing** (skin in
+  the still where the picture has cloth, by the parts model and by the colour against the face's skin: both for a
+  redo), and the feet's lowest points (cm). Sizes from `--height-m` (1.75 when not given; `scale.height_said` says
+  so). `--skip-above-crown` leaves the picture's outline above its own crown (by the eye-line rule) out of what the
+  still lacks: hair tied up in a bun or a top-knot that the figure is not meant to have (`above_crown_left_out`). Best for a front still against the dressed picture; weak at stills from another angle and sheer cloth (it
+  reads as skin).
+
+```
+studio-cli check picture bare.png --like dressed.png --brief "{\"hair\": \"short\"}" --json
+studio-cli check pose bare.png dressed.png --json
+studio-cli check render front_still.png dressed.png --height-m 1.85 --json
+```
+
+### Skin: `skin [split] | measure | match` (BUILD_PLAN_SKIN_MODEL, BUILD_PLAN_CHECK, 2026-12-18)
+
+The skin model: skin's colour as optical density = melanin x its direction + haemoglobin x its direction + shading
+(equal in all channels); shine is the light's colour added on top (solved per pixel with the pigments the
+neighbours say). The directions start from shared defaults (violet) and are refined on the picture's own skin
+(FastICA), refused past 20 degrees. The light is neutralised by the Studio's own estimates (grey edge, grayness);
+their disagreement lowers the confidence. PNG and JPEG are display-referred (confidence capped at 0.75). Everything
+here is **estimated (amber)**. Best on raws and soft light; weak on processed JPEGs, make-up, coloured or mixed light,
+beards, clipped skin.
+
+* `skin PICTURE --make albedo,melanin,haemoglobin,shading,shine,blown,confidence,view` (`split`, the default when no
+  action word is given; what the 3-D tool's build S3 calls): `NAME_skin_albedo_Studio.png` (shading and shine taken
+  off the skin, everything else untouched, 16-bit), `..._melanin_`, `..._haemoglobin_`, `..._shading_`, `..._shine_`
+  (16-bit, each with its `scale` in the JSON), `..._blown_`, `..._confidence_`, `..._view_` (browns, reds, greys,
+  shine side by side). JSON: `directions` (`melanin`, `haemoglobin`, `from`), `confidence`, `confident`, `tone`,
+  `light`, `skin_share`, `blown_share`, `notes`. Under the confidence limit the files are still written and `notes`
+  says why.
+* `skin measure PICTURE|STILL|FIGURE.glb [--kind picture|still]`: the tone of the lit skin of each part (face, neck,
+  chest, arms, hands, legs) against the face, by two readings, OKLab and the pigments; a part is off (redo) only when
+  both agree. `--kind still` for a render of a figure (one light: tight limits), `picture` for a photograph or a
+  generated picture (light falls off down a body: loose limits). A `.glb` is measured in its own colour pictures (the
+  head's picture against the body's texels, sorted by region from the rig). On a figure, skin under its own cloth
+  (a garment part, found by name, within 8 cm in front of the skin) is judged apart as `<part> (under cloth)`: a
+  difference there is at most a look, named "under cloth", since no still can show it; skin that shows keeps its
+  verdict (`under_cloth` lists the parts). Writes `NAME_skin_measure_Studio.jpg` with the parts coloured.
+* `skin match PICTURE --to REFERENCE`: the skin's melanin and haemoglobin moved to the reference's, shading left alone
+  (`NAME_skinmatch_Studio.png`). `skin match FIGURE.glb [--still STILL.png]`: the body's and hands' colour pictures
+  brought to the head's tone, the shifts measured in the pictures or, with `--still`, in a still of the figure (its
+  light and shaders included); written as `NAME_Studio.glb` (`--out` elsewhere), with an `after` measurement.
+  `--only hands` (a comma list of chest, neck, arms, hands, legs) moves only those parts.
+
+### Flatten light: `flatten PICTURE [--how auto|skin] [--strength 1] [--scale 0.04]`
+
+The baked shading taken out of a skin or cloth colour picture so it can serve as a surface colour: the light is the
+smooth, large-scale part of the log-lightness (a robust median on a small copy, then smoothed), read only where an
+alpha channel says there is surface (a texture's islands), divided out, the colour kept. `--how skin` uses the skin
+model's own shading on a person's skin. Writes `NAME_flat_Studio.png` (16-bit, alpha kept) and
+`NAME_light_Studio.png` (value x 4 = the light taken out); the JSON says how many stops of light were taken out and
+the lightness spread before and after. Estimated (amber); the original is never changed. Best for soft baked shading
+and ambient occlusion; weak at hard cast shadows, shading as fine as the pattern, mostly dark pictures.
+
+### Figures: `figure diet`, and garments in `figure check`
+
+* `figure diet FIGURE.glb --budget-mb 512 [--budget-of memory|file] [--floor 256]`: pictures halved one at a time,
+  the largest against how much it is seen first (its share of the surface, its role: colour 1, normal 0.6, the rest
+  0.4, and its place: head, eyes and hands 1, body 0.7, mouth 0.3), until under the budget, never below the floor
+  (the head's colour picture 1024). Memory means as a game engine holds them (width x height x 4, mipmaps a third
+  more). Written as `NAME_diet_Studio.glb`; before and after in MB, memory and file. `--dry-run` plans only.
+* `figure check` now also reports the garment (`data.garment`): open seams (open edges of a garment part, per region,
+  that do not go round a limb, the neck or the body: a cuff, neckline or hem goes most of the way round its bone;
+  along a limb for more than a third of it is "open seam along the limb"), pieces not joined to the rest, and whether
+  each such piece swings more than 4 cm clear of the body at sampled frames of the figure's animations (posed with
+  its own weights). Report only: points only move in Figure, and closing a seam adds faces, the maker's work. Garment
+  parts are found by name (costume, dress, ...); `--parts` names them.
+
+### Mends: tools that fix what a check finds (BUILD_PLAN_MEND, 2026-12-19)
+
+Every mend is one engine function, a step of the figure's edit list (`figure edit --tool NAME`, undo, replay and
+export as every other step) and so part of the MCP tool `studio_figure`. Points only move: the pictures may change,
+and joints move with what they carry (as `length` moves them). Each says what it changed, measured (cyan) or
+estimated (amber); `--stills` draws before and after. Numbers a tool has no flag for go as `--number NAME=VALUE`.
+
+| Tool | Place | Numbers | Best for / weak at |
+|---|---|---|---|
+| `even_seams` | `--parts Head/Skin` (a mesh/material; default every skin picture), `--region` | `reach` mm (12), `strength`, `seams` | hard patch edges and picture seams in a skin picture, fine detail kept / evens colour, not texture; brows and a moustache are held |
+| `heal_auto` | `--parts Body/Hands_skin` (every spot the edge rule finds) or `--at` | `radius`, `strength` | a small mark, healed from clean skin found nearby / a patch as large as its surroundings is `even_seams`'s |
+| `turn` | `--region lower_arm_l` (`--parts Costume`: the garment only) | `forward`, `apart`, `twist` degrees | a limb at the wrong rest angle, a sleeve off its arm / the rig's own weights fold the elbow; bones' directions are not turned |
+| `pose_match` | (`--parts` to move a garment only) | `apart_deg` (both) or `left_deg`, `right_deg` | figures that must share a rest pose / upper arms only |
+| `close_seam` | `--at X,Y,Z` (figure check gives each seam's place) or `--region` (its widest opening), `--parts` | `most_cm` (6), `strength`, `passes` | an open seam drawn shut edge to edge / never welded; wider than `most_cm` is left |
+| `relax` | `--region`, `--parts` | `strength`, `passes` | lumps in a garment, without shrinking / flattens real folds too |
+| `hem` | `--at` a point on the edge, `--parts` | `strength`, `passes`, `band_cm` | a ragged collar, cuff or hem / a raggedness painted in the picture stays |
+| `symmetry` | `--region` (its mirror too) or all | `amount` 0..1, `reach_cm`, `middle_x` | a lopsided generated body / evens meant asymmetry (a wrapped jacket, a face) |
+| `mass` | `--region` | `cm` (negative: leaner), `symmetry` | a region heavier or leaner, joints' outline kept / swells evenly along the normals |
+| `fit_outline` | `--number picture=FRONT.png` (`side=SIDE.png`; a black-and-white outline works too) | `strength`, `most_cm` (4) | a body plainly not the character's build / loose clothes in the picture, hair; arms are not fitted |
+| `skin_match` | `--number only=hands` or the step's `place.only` (default every part) | | a body or hands lighter or pinker than the face, in the figure's own pictures / moves pigment, not light |
+| `decast` | `--parts` (default the garment by name) | `key` green (default), blue, magenta, degrees or measured; `dark` (0.45) | a key-coloured cast in dark cloth / a garment truly that colour; skin never touched |
+
+* **`figure check`** now names the mend of each finding in `data.findings` (`{"finding", "verdict", "what",
+  "numbers", "mend": {"tool", "place", "numbers"} | null}`): hard edges in a skin picture (`even_seams`; edges along
+  brows or a moustache are counted apart, not as faults), open seams of 5 cm or more (`close_seam`), skin through the
+  clothes (`cover`), a forearm's sleeve off its arm (`turn` with the garment's parts; read slice by slice against the
+  arm's own points, measured), an eye off the middle of its opening (`eyes`). It also reads each skin picture's hard
+  edges (`data.sheets`) and how much bare skin the stills show (`data.bare_skin_share`).
+* **`skin measure`, `check render` and `audit person`** write `findings` the same way: a part's skin tone off the face
+  (on a figure: `skin_match` for that part; under the figure's own cloth: none; on a picture or still: none, with the
+  command `skin match` named), skin where the picture has cloth on a limb (`close_seam` on that region: it finds the
+  widest opening there itself), the key's colour left on cloth (`decast`). `audit person` gathers them all, with the
+  figure's own `figure check` findings, so `figure mend FIGURE.glb --from audit.json` mends the person in one command.
+* **`figure mend FIGURE.glb [--from CHECK.json] [--only sheet_edges,open_seam] [--dry-run] [--no-stills]`**: each
+  named mend is tried once, the figure is checked again, and the mend is kept only when its own finding reads better
+  and no other reading reads worse (hard edges, spots of skin through the cloth, seam length, eyes, the bare skin the
+  stills show); a mend that leaves new spots of skin through the cloth is tried once more with `cover` after it. Kept
+  mends go into the edit list (`export` writes the figure); `NAME_mend_before_after_Studio.jpg` shows front, side
+  and back before and after. Without `--from` the figure is checked first. A whole person takes minutes: from MCP,
+  use the job queue.
+* **`figure check --pose arms_down|arms_up|stride|knee_bend|twist`** (or JSON `{region: {forward, apart, twist}}`):
+  the garment's open seams and skin through the clothes on the figure posed by `turn`'s own blend, read and thrown
+  away. `figure measure` says which way each palm faces (from the hand's joints: the hand's line and its thumb).
+* **`check render --surface [--key green]`**: for each part's cloth where both have the person, the still's colour
+  against the picture's (CIELAB, the median, and how much the colour spreads overlap: both far apart for a redo), the
+  fine detail kept (a share of the picture's own), and with `--key` the share of the cloth in the key's colour (by
+  OKLab hue and by plain RGB: both for a redo). Weak at a still under strong light: ask for an unlit still.
+* **`check picture PORTRAIT --portrait`**: turned (two readings), tilted, each eye's opening (two readings), the
+  mouth, the light (the two cheeks and a hard shadow across the face), the face's size in pixels and as a share, hair
+  over the brows or eyes; each reason its own verdict, a redo only where two readings agree.
+
+```
+studio-cli figure check model.glb --json > check.json
+studio-cli figure mend model.glb --from check.json
+studio-cli figure edit model.glb --tool even_seams --parts Head/Skin --stills
+studio-cli figure edit model.glb --tool turn --region lower_arm_r --parts Costume --number forward=-14
+studio-cli figure check model.glb --pose arms_down
+studio-cli check render front_still.png dressed.png --surface --key green
+studio-cli check picture portrait.png --portrait
+```
+
+### One person, everything: `audit person FOLDER`
+
+Every check that applies over one finished person of the 3-D tool: the bare and dressed start pictures (`check
+picture`, and the same person), their pose (`check pose`), the front still against the dressed picture (`check
+render`), the skin tone in the waist-up still and in the figure's pictures (`skin measure`), the garment's seams and
+pieces and the picture budget (`figure check`, `figure diet` planned). The folder is searched (`_bare_pictures`
+beside it, `stages/*person_deliver*/model.glb`, the newest `gate/*_person` stills); `--bare`, `--dressed`,
+`--figure`, `--stills` name files instead. One JSON (`checks`, each with its verdict, reasons and view; `skipped`) and
+one contact sheet, `NAME_audit_Studio.jpg`, every check framed in its verdict's colour.
+
 ## MCP: an AI model connected directly
 
 `studio/mcp_server.py` serves the same commands over the Model Context Protocol (stdio), so a model calls the Studio's
@@ -474,5 +743,5 @@ raws (the colour is the full-size merge: as slow as Build full size); `studio-cl
 
 ## Asked for, not built yet (needs new engine work, not a command)
 
-Flatten light (take the shading out of a photo so it can be a surface colour), roughness maps, and day to night /
-infrared to night as a batch look. (Tileable surfaces are built: `--tileable` above.)
+Roughness maps, and day to night / infrared to night as a batch look. (Tileable surfaces are built: `--tileable`
+above; flatten light is built: `flatten`, 2026-12-18.)

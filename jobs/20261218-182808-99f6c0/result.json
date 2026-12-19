@@ -1,0 +1,265 @@
+{
+  "ok": true,
+  "command": "skin",
+  "version": "0.1.22",
+  "outputs": [],
+  "problems": [],
+  "notes": [
+    "verdict: redo",
+    "redo: the hands reads darker and less red and paler (less melanin) against the face (lit skin: OKLab 0.051, pigments 0.31; both agree)",
+    "redo: the legs reads darker and less red and paler (less melanin) against the face (lit skin: OKLab 0.052, pigments 0.22; both agree)",
+    "look: the chest reads darker and less red and paler (less melanin) against the face (lit skin: OKLab 0.029, pigments 0.16)",
+    "look: the arms reads darker and less red and paler (less melanin) against the face (lit skin: OKLab 0.024, pigments 0.21)"
+  ],
+  "data": {
+    "parts": {
+      "chest": {
+        "oklab_distance": {
+          "value": 0.0287,
+          "how": "measured",
+          "colour": "cyan"
+        },
+        "pigment_difference": {
+          "value": 0.1562,
+          "how": "estimated",
+          "colour": "amber"
+        },
+        "melanin_difference": {
+          "value": -0.1562,
+          "how": "estimated",
+          "colour": "amber"
+        },
+        "haemoglobin_difference": {
+          "value": -0.1327,
+          "how": "estimated",
+          "colour": "amber"
+        },
+        "lightness_difference": {
+          "value": -0.0266,
+          "how": "measured",
+          "colour": "cyan"
+        },
+        "redness_difference": {
+          "value": -0.0099,
+          "how": "measured",
+          "colour": "cyan"
+        },
+        "verdict": "look",
+        "reads": [
+          "darker",
+          "less red",
+          "paler (less melanin)"
+        ]
+      },
+      "arms": {
+        "oklab_distance": {
+          "value": 0.0236,
+          "how": "measured",
+          "colour": "cyan"
+        },
+        "pigment_difference": {
+          "value": 0.2062,
+          "how": "estimated",
+          "colour": "amber"
+        },
+        "melanin_difference": {
+          "value": -0.2062,
+          "how": "estimated",
+          "colour": "amber"
+        },
+        "haemoglobin_difference": {
+          "value": -0.1236,
+          "how": "estimated",
+          "colour": "amber"
+        },
+        "lightness_difference": {
+          "value": -0.021,
+          "how": "measured",
+          "colour": "cyan"
+        },
+        "redness_difference": {
+          "value": -0.0094,
+          "how": "measured",
+          "colour": "cyan"
+        },
+        "verdict": "look",
+        "reads": [
+          "darker",
+          "less red",
+          "paler (less melanin)"
+        ]
+      },
+      "hands": {
+        "oklab_distance": {
+          "value": 0.051,
+          "how": "measured",
+          "colour": "cyan"
+        },
+        "pigment_difference": {
+          "value": 0.3133,
+          "how": "estimated",
+          "colour": "amber"
+        },
+        "melanin_difference": {
+          "value": -0.3133,
+          "how": "estimated",
+          "colour": "amber"
+        },
+        "haemoglobin_difference": {
+          "value": -0.1281,
+          "how": "estimated",
+          "colour": "amber"
+        },
+        "lightness_difference": {
+          "value": -0.0486,
+          "how": "measured",
+          "colour": "cyan"
+        },
+        "redness_difference": {
+          "value": -0.0117,
+          "how": "measured",
+          "colour": "cyan"
+        },
+        "verdict": "redo",
+        "reads": [
+          "darker",
+          "less red",
+          "paler (less melanin)"
+        ]
+      },
+      "legs": {
+        "oklab_distance": {
+          "value": 0.0517,
+          "how": "measured",
+          "colour": "cyan"
+        },
+        "pigment_difference": {
+          "value": 0.2241,
+          "how": "estimated",
+          "colour": "amber"
+        },
+        "melanin_difference": {
+          "value": -0.2241,
+          "how": "estimated",
+          "colour": "amber"
+        },
+        "haemoglobin_difference": {
+          "value": -0.1157,
+          "how": "estimated",
+          "colour": "amber"
+        },
+        "lightness_difference": {
+          "value": -0.0499,
+          "how": "measured",
+          "colour": "cyan"
+        },
+        "redness_difference": {
+          "value": -0.0112,
+          "how": "measured",
+          "colour": "cyan"
+        },
+        "verdict": "redo",
+        "reads": [
+          "darker",
+          "less red",
+          "paler (less melanin)"
+        ]
+      }
+    },
+    "verdict": "redo",
+    "reasons": [
+      "redo: the hands reads darker and less red and paler (less melanin) against the face (lit skin: OKLab 0.051, pigments 0.31; both agree)",
+      "redo: the legs reads darker and less red and paler (less melanin) against the face (lit skin: OKLab 0.052, pigments 0.22; both agree)",
+      "look: the chest reads darker and less red and paler (less melanin) against the face (lit skin: OKLab 0.029, pigments 0.16)",
+      "look: the arms reads darker and less red and paler (less melanin) against the face (lit skin: OKLab 0.024, pigments 0.21)"
+    ],
+    "checks": {
+      "tone": {
+        "verdict": "redo",
+        "reasons": [
+          "look: the chest reads darker and less red and paler (less melanin) against the face (lit skin: OKLab 0.029, pigments 0.16)",
+          "look: the arms reads darker and less red and paler (less melanin) against the face (lit skin: OKLab 0.024, pigments 0.21)",
+          "redo: the hands reads darker and less red and paler (less melanin) against the face (lit skin: OKLab 0.051, pigments 0.31; both agree)",
+          "redo: the legs reads darker and less red and paler (less melanin) against the face (lit skin: OKLab 0.052, pigments 0.22; both agree)"
+        ]
+      }
+    },
+    "tones": {
+      "face": {
+        "oklab": [
+          0.5002,
+          0.0404,
+          0.0378
+        ],
+        "melanin": 1.453,
+        "haemoglobin": 0.6331,
+        "shading": 0.9425,
+        "pixels": 4320888,
+        "lit_pixels": 1383667
+      },
+      "chest": {
+        "oklab": [
+          0.4736,
+          0.0305,
+          0.0336
+        ],
+        "melanin": 1.2968,
+        "haemoglobin": 0.5004,
+        "shading": 1.2254,
+        "pixels": 273969,
+        "lit_pixels": 89334
+      },
+      "arms": {
+        "oklab": [
+          0.4792,
+          0.031,
+          0.0325
+        ],
+        "melanin": 1.2468,
+        "haemoglobin": 0.5095,
+        "shading": 1.2106,
+        "pixels": 15047,
+        "lit_pixels": 4820
+      },
+      "hands": {
+        "oklab": [
+          0.4516,
+          0.0287,
+          0.0279
+        ],
+        "melanin": 1.1397,
+        "haemoglobin": 0.505,
+        "shading": 1.4488,
+        "pixels": 115949,
+        "lit_pixels": 37355
+      },
+      "legs": {
+        "oklab": [
+          0.4503,
+          0.0292,
+          0.0302
+        ],
+        "melanin": 1.2289,
+        "haemoglobin": 0.5174,
+        "shading": 1.3985,
+        "pixels": 18754,
+        "lit_pixels": 6079
+      }
+    },
+    "pictures": {
+      "face": 7,
+      "chest": 2,
+      "arms": 2,
+      "hands": 3,
+      "legs": 2
+    },
+    "method": {
+      "best_for": "skin in soft, even light: raws best, plain PNG and JPEG pictures and the 3-D tool's colour pictures well",
+      "weak_at": "heavily processed JPEGs, make-up (it reads as pigment), coloured or mixed light, beards and stubble, skin that is clipped white"
+    },
+    "notes": [
+      "measured in the colour pictures, under no light: a shader that lights the head and the body differently shows only in a still (skin measure STILL)"
+    ]
+  },
+  "seconds": 17.69
+}

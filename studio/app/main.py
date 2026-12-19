@@ -1,7 +1,7 @@
 """Photographic Studio By Bill - the desktop app (Phase 4 shell, Phase 5 lens and shape, Phase 6 develop panels).
 
 One window, a sidebar of workspaces (section 1, rule 0.3.12): Library, Develop, Dual Pixel Lab, Focus Stack,
-Card to Stacks, 3D Scan, Super-Res Stack, Infrared, Panorama, Paint, Lenses, Cameras, Export, Help. The interface talks to the engine only through its API
+Card to Stacks, 3D Scan, Figure, Super-Res Stack, Infrared, Panorama, Paint, Lenses, Cameras, Export, Help. The interface talks to the engine only through its API
 (studio.engine) and never blocks: every render, thumbnail and export runs in the background.
 """
 from __future__ import annotations
@@ -40,6 +40,7 @@ from .dualpixel import DualPixelPage  # noqa: E402  (the three stacking tabs: BU
 from .focusstack import FocusStackPage  # noqa: E402
 from .cardstacks import CardStacksPage  # noqa: E402
 from .scan import ScanPage  # noqa: E402  (3D Scan: BUILD_PLAN_DP3D H)
+from .figure import FigurePage  # noqa: E402  (Figure: touching up rigged 3-D figures, BUILD_PLAN_FIGURE)
 from .superres import SuperResPage  # noqa: E402
 from .infrared import InfraredPage  # noqa: E402  (BUILD_PLAN_PANO_IR: the Infrared tab)
 from .panorama import PanoramaPage  # noqa: E402  (BUILD_PLAN_PANO_IR: the Panorama tab)
@@ -2431,7 +2432,12 @@ class DevelopPage(QWidget):
         self.person_part.setToolTip("Which part of the person this mask selects (worked out from the person, their "
                                     "body points, the face map and their own skin colour, then snapped to the edges)")
         self.person_part.activated.connect(self._person_part_picked)
-        self.person_part_row = hbox(label("Part"), self.person_part)
+        self.person_cut = QPushButton("Cut out...")
+        self.person_cut.setToolTip("Cut the person out with a decided edge: the background cleared by their body's "
+                                   "outline, the edge solved from the photo (SAM when installed). Save it as a PNG "
+                                   "with transparency, or use it as this mask")
+        self.person_cut.clicked.connect(self._cutout_person)
+        self.person_part_row = hbox(label("Part"), self.person_part, self.person_cut)
         g.add(self.person_part_row)
         self.mask_list = g.add(QListWidget())
         self.mask_list.setFixedHeight(96)
@@ -3744,7 +3750,7 @@ class DevelopPage(QWidget):
         if self.image is None:
             return
         if not dp.available():
-            self.status.emit("The depth model is missing from models\\depth. Run Convert Models.bat.")
+            self.status.emit("The depth model is missing. Install it from Optional features (sidebar).")
             return
         e = self.edit_from_controls()
         img = self.image
@@ -4677,7 +4683,7 @@ class DevelopPage(QWidget):
             if size in have:
                 cb.addItem(f"SAM 2.1 {name}", size)
             else:
-                cb.addItem(f"SAM 2.1 {name.split(' (')[0]}: not installed (Convert Models.bat)", size)
+                cb.addItem(f"SAM 2.1 {name.split(' (')[0]}: not installed (Optional features (sidebar))", size)
                 cb.model().item(cb.count() - 1).setEnabled(False)
         cb.addItem("Classic (no model, instant)", "classic")
         want = self.settings.get("select_model") or (have[0] if have else "classic")
@@ -4903,8 +4909,7 @@ class DevelopPage(QWidget):
         if self.image is None:
             return
         if not dp.available():
-            self.status.emit("The depth model is missing from models\\depth. Run Convert Models.bat (or copy that "
-                             "folder back from the download).")
+            self.status.emit("The depth model is missing. Install it from Optional features (sidebar).")
             return
         img, e, path, idx = self.image, self.edit_from_controls(), self.path, self._msel
         self.viewer.busy = True
@@ -5013,6 +5018,26 @@ class DevelopPage(QWidget):
                              f"clothes, arms, legs, torso, background), then use the sliders below.")
         run_bg(lambda: E.find_people(img, e), path, done,
                lambda _, err: (setattr(self.viewer, "busy", False), self.status.emit(f"Person problem: {err}")))
+
+    def _cutout_person(self):
+        """Masks > Person > Cut out... (app/cutout_view.py, BUILD_PLAN_PORTRAIT.md P.8)."""
+        from .cutout_view import open_for
+        if self.image is None:
+            return
+
+        def use(shape):
+            m = self._cur_mask()
+            persons = [x for x in (m or {}).get("shapes", []) if x.get("type") == "person"]
+            if not persons:
+                return
+            op = persons[-1].get("op", "add")
+            persons[-1].clear()
+            persons[-1].update(shape, op=op, part="person")
+            self.commit(self.edit_from_controls(), label="Person mask: decided cut-out")
+            self._update_overlay()
+            self.status.emit("This Person mask is now a decided cut-out (sure person, sure background, a solved "
+                             "edge).")
+        self._cutout_dlg = open_for(self, self.image, self.edit_from_controls(), self.path, use)
 
     def _person_part_picked(self, idx):
         m = self._cur_mask()
@@ -7025,7 +7050,7 @@ class DevelopPage(QWidget):
         have = fl.lama_available()
         txt = f"Best for: {m['best']}"
         if key in ("auto", "lama") and not have:
-            txt += " LaMa is not installed yet: PatchMatch is used. Convert Models.bat adds LaMa."
+            txt += " LaMa is not installed yet: PatchMatch is used. Optional features (sidebar) adds LaMa."
         self.rt_fill_info.setText(txt)
         self.rt_fill_info.setToolTip(f"Best for: {m['best']}\nWeak at: {m['weak']}")
         self.rt_fill_info.setWordWrap(True)
@@ -7540,7 +7565,7 @@ class HelpPage(InfoPage):
                              ("Flare and Fill", "Develop > Lens > Find flare ghosts takes away the round "
                                                 "reflections a bright light leaves; Retouch > Fill rebuilds "
                                                 "anything you brush over from what is around it (LaMa when "
-                                                "Convert Models.bat has added it)."),
+                                                "it is installed from Optional features)."),
                              ("Results go back to Develop", "Every stack is written beside its photos as "
                                                             "FIRST_to_LAST_..._Studio.tif, a linear file that opens "
                                                             "in Develop with every tool working, like a raw."),
@@ -7785,7 +7810,7 @@ class HelpPage(InfoPage):
 
 # ============================================================================================ main window
 NAV = [("▦", "Library"), ("◐", "Develop"), ("◫", "Dual Pixel Lab"), ("≋", "Focus Stack"), ("☷", "Card to Stacks"),
-       ("⬡", "3D Scan"), ("✦", "Super-Res Stack"),
+       ("⬡", "3D Scan"), ("♙", "Figure"), ("✦", "Super-Res Stack"),
        ("◑", "Infrared"), ("⌒", "Panorama"), ("✎", "Paint"), ("◎", "Lenses"), ("▣", "Cameras"), ("⇪", "Export"), ("?", "Help")]
 ROW = {name: i for i, (_, name) in enumerate(NAV)}
 
@@ -7839,6 +7864,17 @@ class MainWindow(QMainWindow):
         self.upd_card.hide()
         self.upd_kind, self.upd_rel, self.upd_msi = "folder", None, None
         self._upd_wrap = wrap
+        self.feat_b = QPushButton("＋  Optional features")       # models too big to ship: installed here (features.py)
+        self.feat_b.setToolTip("Install the models the Studio can use but does not ship: SAM 2.1 Large, LaMa Fill, "
+                               "depth. One button each; no .bat files.")
+        self.feat_b.clicked.connect(self.show_features)
+        fw = QWidget()
+        fl = QVBoxLayout(fw)
+        fl.setContentsMargins(12, 0, 12, 6)
+        fl.addWidget(self.feat_b)
+        sv.addWidget(fw)
+        self._feat_wrap = fw
+        self._features_dlg = None
         self.jobs = label("", "dim")
         self.jobs.setContentsMargins(18, 0, 18, 0)
         sv.addWidget(self.jobs)
@@ -7862,6 +7898,8 @@ class MainWindow(QMainWindow):
         self.focus = FocusStackPage(self.settings)
         self.cardstacks = CardStacksPage(self.settings)
         self.scan = ScanPage(self.settings)
+        self.figure = FigurePage(self.settings)
+        self.figure.status.connect(lambda t: self.statusBar().showMessage(t, 6000))
         self.superres = SuperResPage(self.settings)
         self.infrared = InfraredPage(self.settings)
         self.infrared.sidecar_written.connect(self._ir_sidecar)
@@ -7878,7 +7916,8 @@ class MainWindow(QMainWindow):
         BUS.report_saved.connect(self._report_saved)
         pages = [
             self.library, self.develop,
-            self.dualpixel, self.focus, self.cardstacks, self.scan, self.superres, self.infrared, self.panorama,
+            self.dualpixel, self.focus, self.cardstacks, self.scan, self.figure, self.superres, self.infrared,
+            self.panorama,
             self.paint,
             self.lenses,
             self.cameras,
@@ -7931,6 +7970,24 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(50, lambda: self.library.load_folder(folder))
         QTimer.singleShot(1500, self._updates_start)
         QTimer.singleShot(2500, self.library.start_card_watch)
+
+    # ------------------------------------------------------------------------------------ optional features
+    def show_features(self):
+        """The Optional features window (app/features.py): one Install button per model the Studio does not ship."""
+        from .features import FeaturesDialog
+        if self._features_dlg is None:
+            self._features_dlg = FeaturesDialog(self)
+            self._features_dlg.changed.connect(self._features_changed)
+        self._features_dlg.refresh()
+        self._features_dlg.show()
+        self._features_dlg.raise_()
+
+    def _features_changed(self):
+        try:
+            self.develop._fill_sel_models()               # Click-to-select lists SAM sizes as installed
+        except Exception as e:                            # noqa: BLE001 - the model is installed either way
+            report_problem("Optional features: refreshing the Click-to-select list", e)
+        self.statusBar().showMessage("Installed. It can be chosen where it is used now.", 8000)
 
     # ------------------------------------------------------------------------------------ updates
     def _upd_show(self, text, buttons=()):
@@ -8106,6 +8163,7 @@ class MainWindow(QMainWindow):
         for lb in self._brand:
             lb.setVisible(not on)
         self._upd_wrap.setVisible(not on)
+        self._feat_wrap.setVisible(not on)
         self.jobs.setVisible(not on)
         for i, (icon, name) in enumerate(NAV):
             self.nav.item(i).setText(icon if on else f"{icon}    {name}")

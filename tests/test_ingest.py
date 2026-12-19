@@ -180,7 +180,8 @@ def test_a_card_pulled_mid_copy_leaves_no_half_written_file(tmp_path, monkeypatc
         def readinto(self, b):
             self.n += 1
             if self.n == 3:                                         # the card disappears during the 2nd file
-                shutil.move(src, str(tmp_path / "pocket"))
+                self.fh.close()                                     # (Windows will not move a folder with a
+                shutil.move(src, str(tmp_path / "pocket"))          # file open in it)
                 raise OSError(19, "No such device")
             return self.fh.readinto(b)
 

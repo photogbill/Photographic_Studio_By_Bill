@@ -207,10 +207,22 @@ IRAQ = sorted((ROOT / "test_raws" / "panorama_iraq_6d_135mm").glob("IMG_*.jpg"))
 
 @pytest.mark.skipif(len(IRAQ) < 7, reason="Bill's Iraq panorama is not in test_raws")
 def test_bills_iraq_set_places_every_frame_and_finds_about_135mm():
+    """A 135 mm lens swept along one row barely fixes its own focal length: the fit keeps improving slowly toward
+    longer focal lengths, so where the solver stops depends on the PC (137 mm on Linux, 145 mm on Windows, the same
+    code and packages, 2026-12-18). The Studio must say so (weak, amber, "type the lens's focal length") rather than
+    pass a guess off as a measurement; with the focal typed the layout is exact."""
     an = PA.analyse([str(p) for p in IRAQ], PA.PanoParams())
     assert all(an.placed)
     f_mm = an.f * 6.54e-3                              # the 6D's pixel pitch
-    assert abs(f_mm - 135) / 135 < 0.05, f_mm
+    assert an.focal_source in ("estimated", "weak"), an.focal_source
+    if an.focal_source == "estimated":                 # said to be measured: then it must be right
+        assert abs(f_mm - 135) / 135 < 0.05, f_mm
+    else:
+        assert "type the lens's focal length" in PA.report(an)["text"]
     assert max(p["rms"] for p in an.pairs) < 4.0        # smoke moved in the 6 s: two pairs are named, none fail
+    typed = PA.analyse([str(p) for p in IRAQ], PA.PanoParams(focal_mm=135.0))
+    assert all(typed.placed) and typed.focal_source == "typed"
+    assert abs(typed.f * 6.54e-3 - 135) / 135 < 0.02
+    assert max(p["rms"] for p in typed.pairs) < 4.0
     pv = PA.preview(an, PA.PanoParams())
     assert pv["rgb"].shape[1] > 2.2 * pv["rgb"].shape[0]

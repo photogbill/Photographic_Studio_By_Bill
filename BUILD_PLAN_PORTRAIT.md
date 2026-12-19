@@ -484,6 +484,229 @@ Labelled "simulated" (amber). Hook for later: the blur's shape from a lens signa
   itself), `find --what pigment | shine | pits | lights`, `light-map` (export). The MCP server follows by itself.
 - Looks carry the new sliders; faces, strokes and sculpting stay with their own photo, as now.
 
+## P. Cut-out that decides (Bill, 2026-12-11)
+
+Bill, 2026-12-11 17:41, after the person cut-out failed on a portrait for the RPG Forge: "Go ahead and write a
+comprehensive portrait build for it." The goal: `cutout --person` (and **Cut out** in the Studio) gives a clean
+subject with a true edge on any background, dark and busy ones included, with no clicks, and says how sure it is.
+The person mask used for **adjustments** (a Person mask in Masks) keeps working exactly as it does now (0.1 rule 3).
+
+### P.0 What happened (measured, 2026-12-11)
+
+The picture: a generated head-and-shoulders portrait, 896 x 1152, a woman with black spiral curls and a black robe in
+front of a dark red curtain and a gilt frame holding a painting (`D:\RPG_Forge\out\20261211-171403-pw_madam_artuni-
+cdb9\01_render\render_2.png`; the results sit beside it in `03_cutout\`). Studio 0.1.22, through the MCP tool.
+
+| Run | What it kept (coverage) | Background (frame / curtain, mean alpha) | Face / hair top |
+|---|---|---|---|
+| `cutout --person` (classic) | 0.86 | 0.52 / 0.47, never under 0.13; no pixel fully clear | 1.00 / 0.97 |
+| same mask, forced hard at 0.5 | 0.88 | still kept | — |
+| same mask, forced hard at 0.6 | 0.85 | still kept | — |
+| `cutout --click` x5 `--avoid` x4 corners, `--model tiny` (SAM 2.1 Tiny) | 0.651 | corners 0.01-0.02 (see below) | 0.98 / 0.93 |
+| same clicks, `--model large` (SAM 2.1 Large, installed later that day; 134 s vs 32 s) | 0.628 | corners 0.02-0.03 | 0.97 / 0.95 |
+
+**Corrected 2026-12-11 18:45 (Bill):** the "0.19 / 0.17" first written for SAM Tiny's frame and curtain came from a
+measuring box that overlapped her curls; it overstated a haze that is not there. Both SAM sizes clear the background
+properly; only 0.5 % of pixels differ by more than 0.3 between Tiny and Large. **What remains with either size: the
+gaps inside the ringlets keep patches of the old background**, because SAM outlines the curls as one shape (P.5's job).
+
+Her true share of the frame is about 0.55-0.63 (SAM Large with clicks: 0.628). The person mask's histogram: 69 % of pixels above 0.9, the rest
+spread 0.1-0.9, none below 0.1. The mask picture shows the gilt frame (which holds a painted figure) at 0.6-0.8
+"person", the curtain at 0.3-0.5, only the far corners near 0.1. **So it is not only soft; the person finder
+believes much of the background is the person, and no threshold fixes it.** SAM Tiny, given clicks, separated her
+well (the "haze" first reported was a measuring error, corrected above).
+
+### P.1 Why, in the code (read 2026-12-11)
+
+1. `engine/local/people.py: find()` builds the person probability as
+   `max(selfie_mask(view A), selfie_mask(view B))`, blends in BlazePose's closer mask only inside the pose crop
+   (`close * inside + mask * (1 - inside)`), then, when the multiclass model is there,
+   `mask = max(mask, 1 - P(background))`. **Every combination is a max**: wherever any one of the three is unsure,
+   the most generous guess wins. Two selfie-trained 256 x 256 models on a dark, busy, painted background are unsure
+   over most of it.
+2. `part_alpha(part="person")` returns `refine(P0)`: the probability itself, snapped to edges by the guided filter.
+   Right for an adjustment mask (a soft gain), wrong for a cut-out: nothing turns "probably not" into "not".
+3. `cli_tools.cmd_cutout` uses `render_mask` straight; `--hard` (a decision around a level) exists but is opt-in, and
+   as P.0 shows, a decision on this map cannot work anyway: the map itself is wrong.
+4. `--person` never uses SAM, even when SAM is installed; SAM is reached only through `--click`.
+5. Nothing checks the result: 0.86 coverage on a head-and-shoulders portrait passed silently.
+
+### P.2 The design: decide with a trimap, then solve only the edge
+
+A cut-out is three zones, then an edge solve:
+
+- **Sure person (cyan, measured):** where the evidence agrees: inside the BlazePose body envelope (P.3) **and**
+  the person probability > 0.8 **and** (when SAM ran) SAM's outline > 0.5. Plus the face map's oval, always.
+- **Sure background (cyan, measured):** outside the envelope grown by a margin (P.3), or where every source
+  says < 0.3, or where SAM says < 0.1 and the person probability < 0.6.
+- **Unknown band (amber, estimated):** everything else, normally a ribbon a few percent of the long edge wide around
+  the outline, wider around hair.
+
+Then the alpha inside the band is solved from the photo's own colours (P.5); sure zones are exactly 1 and 0. The
+result is a decision with a true edge, and the band's width is a measure of how sure the Studio was.
+
+### P.3 The body envelope (geometry first, no model needed)
+
+From BlazePose's 33 points and the face map: a capsule per limb (`_limb`), the torso quad, and the head ellipse
+grown for hair (the existing `_person_frame`, `hair_top`, `hair_long` zones). Grown by a margin that scales with
+the head width (start at 0.35 x head width; hair zones 0.8 x head width above and beside the head, and down to the
+shoulders for long hair). **Anything outside it is background, whatever the segmenters say.** This alone would
+have cleared the gilt frame and the curtain in P.0. Several people: one envelope each; `--who largest | all |
+click` (default `largest`, the person whose envelope is biggest, as a portrait needs).
+
+Second people that are not people: a figure in a painting, a poster, a mirror, a statue. BlazePose may find them.
+Keep a found person only if: its pose confidence > 0.5, **and** it has a face the face finder agrees with, **and**
+(for `largest`) it is the largest. A painted face usually fails the face finder's depth-plausibility; where it does
+not, `--who click` decides. Write each dropped figure and why in the run's notes.
+
+### P.4 Combining the segmenters: agree, not max
+
+For cut-outs only (a new function, `people.cutout_prob`; `find()` stays as it is for adjustment masks):
+
+- inside the envelope: the **geometric mean** of the sources present (selfie, multiclass 1 - P(bg), pose close
+  mask), so one unsure model cannot lift a pixel;
+- SAM, when installed, joins as a fourth source and **casts the deciding vote in the band**: run automatically
+  from the pose (positive points: nose, the two shoulders, the two hips if in frame, the middle of the hair zone;
+  negative points: the four corners outside the envelope; a box from the envelope). `sam.py` already takes points;
+  add the box prompt (SAM 2.1's decoder accepts it as two corner points with labels 2 and 3).
+- `--model tiny | large | classic` now applies to `--person` too. **Default (Bill, 2026-12-11 18:45): Tiny when
+  installed** (four times faster than Large and nearly the same on P.0), else Large, else classic; Large when asked
+  (`--model large`), the choice for fine flyaways. Say which was used in the output (P.9).
+
+### P.5 The edge: matting in the band
+
+Hair is the reason this matters (curls, flyaways, the RPG Forge's hair tests start from these pictures).
+
+1. **Closed-form matting** (Levin, Lischinski, Weiss, "A Closed-Form Solution to Natural Image Matting", TPAMI
+   2008): solve alpha in the band from the trimap with the matting Laplacian (3 x 3 windows). A method, written
+   here; no code taken. Sparse solve over the band only (scipy.sparse, conjugate gradient with an incomplete
+   Cholesky or Jacobi preconditioner), at most 1.5 MP, coarse-to-fine above that.
+2. **Fast fallback:** the guided filter already in `detail/finish.py`, run on the trimap's soft centre with the
+   photo as guide, larger radius in the hair zone. Used when the band is huge or time is short; says so (amber).
+3. **Hair refinement:** where the hair segmenter (`hair_segmenter.tflite`, already on disk) has a map, widen the
+   band there and weight the Laplacian solve toward its answer (a data term).
+4. **Colour decontamination** (foreground estimation, the same paper's second step, or Germer et al.'s fast
+   multi-level foreground estimation, 2020): in the band, the RGB written is the estimated foreground colour, not
+   the photo's, so no red curtain fringe stays in black curls. An RGBA export with straight alpha (as now) carries
+   the cleaned colour.
+5. Learned matting models: **ruled out by default** (0.1 rule 5): ViTMatte, MatteFormer, GCA and others are trained on
+   the Adobe Composition-1k data (research use only). MODNet (Apache-2.0 code) and Robust Video Matting (GPL-3.0)
+   need their training data checked before Bill is even asked. Not searched further.
+
+### P.6 When the classic segmenters fail anyway: a colour model per photo
+
+If SAM is not installed and the band is wider than 15 % of the subject's area, fit two colour models (a Gaussian
+mixture for the sure person, one for the sure background, in OKLab), and relabel the band by an iterative graph cut
+on the photo's edges (the GrabCut idea: Rother, Kolmogorov, Blake, SIGGRAPH 2004). **Patent check first**: Microsoft
+held patents on GrabCut; whether they are expired must be checked (0.6's process) before this is built. If not
+clear, use the colour models as one more vote in the band without the graph cut.
+
+### P.7 The check (never pass a wrong cut-out silently)
+
+After every cut-out, compare coverage with the envelope's area:
+- coverage > 1.15 x envelope area, or any sure-background pixel above 0.05: **say so** in the run's notes and in the
+  Studio ("the cut-out kept more than the person; the background is busy: install SAM Large with Convert
+  Models.bat, or click the subject"), amber;
+- coverage < 0.5 x envelope area: say the person may be cut short;
+- `coverage`, `band_share` (unknown band / subject) and `method` go into the JSON result, so the RPG Forge and Claude
+  can act on them.
+
+### P.8 In the Studio
+
+- **Masks > Person > Cut out** (new) and the Export dialog's "Cut out the person" use P.2-P.7. Adjustment Person
+  masks are untouched.
+- A **trimap view**: sure person cyan, sure background left as the photo dimmed, the band amber; a slider for band
+  width (default auto); **+ / -** brushes to paint sure person / sure background (the band is re-solved where
+  painted only). New code in new files (0.1 rule 7): `studio/app/cutout_view.py`.
+- "Best for / weak at" for each method (23.1): SAM Large (finest edges, slowest), SAM Tiny (good, fast, softer hair),
+  classic (no model; weak on dark busy backgrounds); closed-form edge (hair, slower), guided edge (fast, softer).
+
+### P.9 Command line, MCP and the RPG Forge (`docs/CLI.md`, `tests/test_cli_tools.py`)
+
+- `cutout --person` decides by default (P.2). `--soft` gives today's probability alpha (for anyone who relied on it).
+- New: `--model` for `--person`; `--who largest|all|click`; `--edge closed-form|guided` (default closed-form);
+  `--make trimap` (writes the trimap PNG: 0, 128, 255); `--decontaminate` on by default for rgba.
+- The result JSON gains `method`, `band_share`, `envelope_coverage`, `warnings`.
+- The MCP server builds its tool from the command by itself; nothing added there by hand.
+- The RPG Forge's `studio_cutout` job type then gets clean head pictures without Photoshop.
+
+### P.10 The bench (A's rules: known truth, numbers in `docs/RESULTS.md`)
+
+- **Synthetic composites with exact alpha:** people with true alpha composited onto backgrounds that broke it: dark
+  red curtains, gilt frames holding painted figures, posters, mirrors, foliage, white walls. Sources of people with
+  true alpha that are licence-clean: renders of the RPG Forge's 3D bodies (true alpha by construction; the forge is
+  Bill's own; hair is the weak point of those, so also) a small set of Bill's own studio portraits shot on plain
+  backgrounds, alpha made once by hand in the Studio and checked by Bill.
+- **Metrics:** SAD and MSE of alpha (the matting papers' measures), gradient error in the band, IoU at 0.5, coverage
+  error, background kept (mean alpha where truth is 0), hair-band error alone.
+- **The P.0 picture** stays in the bench as the regression case (in `tests/data/`, downscaled; it is Bill's
+  generated picture).
+- Gates: on the bench, the new `--person` must beat today's `--person` on every measure and beat SAM-Tiny-with-
+  clicks on background kept; closed-form must beat guided on hair-band error or it is not the default (rule 9).
+
+### P.11 Tests (synthetic, known truth; never write outside `outputs/`)
+
+- Envelope: a stick figure's 33 points give an envelope that contains it and clears a far corner.
+- Combination: three disagreeing probability maps; geometric mean inside the envelope; outside = 0.
+- Trimap: sure zones exactly 0/1; band only where sources disagree.
+- Closed-form solve: a synthetic two-colour matte with a known soft edge is recovered within 0.02 MSE.
+- Decontamination: a red background behind a black soft edge leaves no red in the written foreground.
+- Check: an over-kept cut-out produces the warning; a good one does not.
+- CLI: `--person` decides; `--soft` reproduces the old alpha bit for bit; JSON fields present.
+- Old edits: a saved edit with a Person adjustment mask renders exactly as before (render hash).
+
+### P.12 Order inside P
+
+1. P.3 envelope + P.7 check (fast, no models; on its own it clears the P.0 failure). Show Bill.
+2. P.4 agreement + SAM from the pose (SAM Tiny is installed; Large through `Convert Models.bat`).
+3. P.5 closed-form edge + decontamination, with the hair data term.
+4. P.9 command line and the RPG Forge's use; P.10 bench numbers into `docs/RESULTS.md`.
+5. P.8 the Studio's Cut out and trimap view.
+6. P.6 only if the bench shows classic-only machines need it, and after the patent check.
+
+### P.13 Risks and open questions
+
+- Closed-form matting is memory-hungry on large bands; coarse-to-fine and the band-only solve keep it bounded, but a
+  50 MP portrait with a huge band needs the guided fallback. Say which ran.
+- The envelope can clip a raised hand, a hat or a wide skirt the pose misses: the hair-style growth and the
+  segmenters' agreement must be allowed to extend it where all of them agree strongly (> 0.9).
+- Painted or mirrored figures: P.3's face test is a heuristic; `--who click` is the escape.
+- **For Bill:** where P goes in section M. **Recommendation:** right after step 1 (the bench), as step 1b: the RPG
+  Forge and Polysmith depend on clean cut-outs now, and P.3 + P.7 are small. Otherwise it waits behind the Shape
+  track and Glasses.
+
+Sources for P (from memory 2026-12-11, not re-read that day): Levin, Lischinski, Weiss, closed-form matting, TPAMI
+2008; He, Sun, Tang, guided image filtering, ECCV 2010; Rother, Kolmogorov, Blake, GrabCut, SIGGRAPH 2004; Germer,
+Uelwer, Conrad, Harmeling, fast multi-level foreground estimation, ICPR 2020; Ravi et al., SAM 2, 2024 (already in
+`sam.py`); MediaPipe selfie segmentation, multiclass and BlazePose (already in `people.py`).
+
+### P.14 Status (2026-12-11 evening)
+
+Built (`studio/engine/local/cutout.py`, numbers in `docs/RESULTS.md` "2026-12-11: Cut-out that decides"):
+- P.3 envelope and P.7 check: built; on their own they take P.0 from 0.53 background kept to 0.03 (classic) and pass
+  the before/after to Bill. The hair zone is 1.2 x head width (0.8 clipped P.0's curls); the head width is held to
+  2.4 x the eye spacing; strong agreement (> 0.85) may extend the envelope by 0.25 x head width.
+- P.4: built as planned, with SAM prompted from the pose (nose, shoulders, hips in frame, the hair zone's middle where
+  the finders agree; corners outside the envelope; a box) and the parts model's skin as sure person. Default Tiny.
+- P.5: closed-form matting built (band-only sparse solve, Jacobi-preconditioned CG, coarse-to-fine above 1.5 MP, the
+  hair model's data term) and correct on synthetic truth, **but it lost to the guided edge on P.0** (curls
+  see-through), so guided is the default (rule 9). Colour decontamination built (blur-fusion, Forte and Pitie 2021, in
+  place of Germer et al.'s multi-level solver: same idea, simpler). The gaps inside the ringlets: tried as "hair gaps"
+  (a colour model of hair vs background inside SAM's outline) and as "the whole hair as band": neither beat doing
+  nothing; off by default. **Still the main open quality goal.** Next idea to try: the 512 px hair model run at a
+  closer crop round each curl cluster as the deciding vote inside the hair, and a check against Bill's own portraits.
+- P.6: patent check done 2026-12-11 (GrabCut US 7,660,463 listed as expired, fee related; Boykov-Jolly US 6,973,212
+  and US 7,536,050 expired; Google's status, not a legal opinion). Both halves built: the colour vote (two Gaussian
+  mixtures in the band, on by default without SAM) and the iterated graph cut (`--graph-cut`, off: it kept more
+  curtain than the vote on P.0).
+- P.9: built, with one difference: `--soft` already meant "softness of a range's ends", so the old probability is
+  `--probability`. Also `--hair-gaps`. Tests: `tests/test_cutout_decides.py`.
+- P.8, partly: `studio/app/cutout_view.py` (Masks > Person > **Cut out...**: model and edge choices with best for /
+  weak at, the cut-out over a checkerboard or the trimap view, the report and warnings, **Save cut-out...** full size
+  as `NAME_Cutout_Studio.png`, **Use as the mask**); `engine.person_cutout`. Tests: `tests/test_cutout_view.py` (3,
+  offscreen). Not built: the band-width slider, the + / - brushes, the Export dialog's "Cut out the person".
+- Not built: P.10's true-alpha bench (needs RPG Forge renders or hand-made alphas); `--who click`.
+
 ## M. Order of work (Bill's priorities, 2026-11-18)
 
 1. **A** (bench, kept lean), the three prove-or-clear tests, and the Shape Bench.
@@ -498,6 +721,9 @@ Labelled "simulated" (amber). Hook for later: the blur's shape from a lens signa
 9. **G** (skin white balance, then mixed light).
 10. **L** tidy-up, I.7, **J**, **K.1**, **K.2**.
 11. Only if wanted later: K.3. Parked: K.4.
+
+**P (cut-out that decides, added 2026-12-11)**: Bill placed it **first, ahead of the rest of M** (2026-12-11 evening).
+Its status is P.14.
 
 "Sculpting" in Bill's message is read here as the shape tools (faces, bodies, wide-angle). If he also meant
 contouring (Sculpt, E.4), it is already next in line at step 4.

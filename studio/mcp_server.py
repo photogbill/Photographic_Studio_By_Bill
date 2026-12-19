@@ -58,7 +58,9 @@ INSTRUCTIONS = (
     "dualpixel on full-size raws, blender) goes through the queue instead of a direct call, which a client may cut "
     "off: studio_queue_add takes the same tool name and arguments as a direct call, checks them, answers at once, and "
     "the job runs to its end in a worker of its own, one job after another; studio_queue_status shows progress and, "
-    "when a job is finished, its result.")
+    "when a job is finished, its result. studio_figure touches up rigged 3-D figures (GLB) without changing what makes "
+    "them work: measure, then edit one step at a time (each step is kept in a list beside the figure, never in the "
+    "figure itself), with preview set to look at the result before export.")
 
 
 # ====================================================================================================== tools
@@ -328,10 +330,12 @@ def call_tool(name: str, args: dict, progress=None) -> dict:
         except SystemExit:
             raise BadArguments(f"those arguments do not fit {name}: {' '.join(argv[1:])}") from None
         cli_tools.PROGRESS = progress
+        cli_tools.CALLER = "claude"
         try:
             run = cli_tools.execute(a, quiet=True)
         finally:
             cli_tools.PROGRESS = None
+            cli_tools.CALLER = None
         res = cli_tools.plain(run.res, True)
         content = [{"type": "text", "text": json.dumps(res)}]
         if getattr(a, "preview", None):                    # let the model see what it made

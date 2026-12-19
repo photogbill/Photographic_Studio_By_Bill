@@ -96,7 +96,7 @@ class PanoAnalysis:
     shape: tuple                    # (h, w) of a full-size upright frame
     k: float                        # full-size pixels per analysis pixel
     f: float                        # focal length, full-size pixels
-    focal_source: str               # "file" | "typed" | "estimated" | "guessed"
+    focal_source: str               # "file" | "typed" | "estimated" | "weak" (estimated, barely fixed) | "guessed"
     R: list                         # world -> camera per frame (None: not placed)
     pairs: list                     # [{"i", "j", "inliers", "matches", "rms"}] (rms in full-size pixels)
     problems: dict                  # path -> why it was left out
@@ -145,6 +145,9 @@ def candidate_pairs(n: int, near: int = 6) -> list:
     if n <= 12:
         return [(i, j) for i in range(n) for j in range(i + 1, n)]
     return [(i, j) for i in range(n) for j in range(i + 1, min(n, i + near + 1))]
+
+
+FOCAL_FIRM = 0.02      # a firm focal: 20 % shorter and 25 % longer both fit at least 2 % worse
 
 
 def solve_layout(lums: list, f_hint: float = 0.0, solve_f: bool = True, do_level: bool = True,
@@ -205,6 +208,19 @@ def solve_layout(lums: list, f_hint: float = 0.0, solve_f: bool = True, do_level
         sk = BU.adjust(n, pairs, sol["f"], cx, cy, sol["R"], ref, solve_f=solve_f and src != "file", solve_k1=True)
         if sk["rms"] < 0.97 * sol["rms"] and abs(sk["k1"]) < 0.15:
             sol = sk
+    # is the focal length really fixed by the overlaps? Try it a fifth shorter and a quarter longer (rotations and
+    # distortion free): a firm focal makes both clearly worse. A long lens swept along one row can leave a valley
+    # instead (Bill's 135 mm Iraq set: the fit keeps improving slowly toward ever longer focal lengths, so where the
+    # solver stops, 137 mm on one PC and 145 mm on another, is chance, not measurement). Then it is said, not hidden.
+    if solve_f and src == "estimated" and len(pairs) >= 2:
+        k1s = float(sol.get("k1", 0.0))
+        probe = {}
+        for m in (0.8, 1.25):
+            t = BU.adjust(n, pairs, sol["f"] * m, cx, cy, sol["R"], ref, solve_f=False, solve_k1=bool(k1s), k10=k1s)
+            probe[m] = t["rms"]
+        if min(probe.values()) < sol["rms"] * (1.0 + FOCAL_FIRM):
+            src = "weak"
+        sol["focal_probe"] = {"rms": sol["rms"], "shorter_rms": probe[0.8], "longer_rms": probe[1.25]}
     if n > 12:                                        # second pass: frames the first solve says overlap
         more = []
         fov = 2 * math.atan(0.5 * max(w, h) / sol["f"])
@@ -228,6 +244,7 @@ def solve_layout(lums: list, f_hint: float = 0.0, solve_f: bool = True, do_level
     for p in pairs:
         p["rms"] = sol["pair_rms"].get((p["i"], p["j"]), 0.0)
     return {"R": R, "f": sol["f"], "k1": float(sol.get("k1", 0.0)), "focal_source": src, "pairs": pairs,
+            "focal_probe": sol.get("focal_probe"),
             "rms": sol["rms"], "ref": ref, "solve_f": solve_f and src != "file"}
 
 
@@ -910,6 +927,10 @@ def preview(an: PanoAnalysis, params: PanoParams, progress=None, cancel=None) ->
 def report(an: PanoAnalysis, sp: dict | None = None) -> dict:
     bad = [p for p in an.pairs if p["rms"] > PAIR_WARN_PX]
     txt = [f"{sum(an.placed)} of {an.n} frames placed, focal length {an.f * 1.0:.0f} px ({an.focal_source})."]
+    if an.focal_source == "weak":
+        txt.append("The overlaps barely fix the focal length here (a long lens along one row: a fifth shorter or a "
+                   "quarter longer fits about as well), so this one is a guess; type the lens's focal length for an "
+                   "exact layout.")
     if an.k1:
         txt.append(f"Lens distortion measured from the overlaps: k1 {an.k1:+.4f}.")
     if bad:

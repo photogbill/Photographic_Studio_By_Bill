@@ -350,3 +350,337 @@ def test_stack_mosaic_files_json_and_wrong_values(tmp_path, capsys):
     assert code4 == 2 and "at least two views" in res4["problems"][0]["text"]
     code5, res5 = _run(["schema"], capsys)
     assert code5 == 0 and "shooting_card" in json.dumps(res5["data"])
+
+
+# ------------------------------------------------------------------------------------------ figure (BUILD_PLAN_FIGURE)
+@pytest.fixture()
+def figure_glb(tmp_path):
+    import sys
+    sys.path.insert(0, os.path.dirname(__file__))
+    import figure_synth
+    p = tmp_path / "fig.glb"
+    figure_synth.build(str(p))
+    return str(p)
+
+
+def test_figure_info(figure_glb, capsys):
+    code, res = _run(["figure", "info", figure_glb], capsys)
+    assert code == 0 and res["ok"]
+    d = res["data"]
+    assert d["rigged"] and d["faces"] == "+z" and [p["mesh"] for p in d["parts"]] == ["Body", "Body", "Head"]
+    assert set(d["tools"]) >= {"grab", "smooth", "inflate", "length", "width", "heal", "clone", "soften",
+                               "blend_line"}
+    assert all(t["best_for"] and t["weak_at"] for t in d["tools"].values())
+
+
+def test_figure_regions(figure_glb, capsys):
+    code, res = _run(["figure", "regions", figure_glb], capsys)
+    assert code == 0
+    regs = {r["region"]: r for r in res["data"]["regions"]}
+    assert regs["neck"]["colour"] == "cyan" and regs["jaw"]["colour"] == "amber"
+    assert abs(regs["neck"]["length_m"] - 0.13) < 1e-4
+
+
+def test_figure_measure(figure_glb, capsys):
+    code, res = _run(["figure", "measure", figure_glb], capsys)
+    assert code == 0
+    it = {i["key"]: i for i in res["data"]["items"]}
+    assert abs(it["neck_length"]["value_m"] - 0.12) < 0.02
+    assert any("neck is long" in v for v in res["data"]["verdicts"])
+
+
+def test_figure_edit_keeps_a_list_and_shows_stills(figure_glb, tmp_path, capsys):
+    code, res = _run(["figure", "edit", figure_glb, "--tool", "length", "--region", "neck", "--amount", "-0.3",
+                      "--stills", "--size", "160", "--out", tmp_path / "st"], capsys)
+    assert code == 0 and res["ok"]
+    kinds = [o["kind"] for o in res["outputs"]]
+    assert kinds == ["figure_edits", "figure_stills", "figure_before_after"]
+    assert os.path.isfile(figure_glb + ".figure.jsonl")
+    assert res["data"]["step"]["who"] == "command" and res["data"]["did"]["changes_m"]["neck"] == -0.039
+    code, res = _run(["figure", "edit", figure_glb, "--tool", "length", "--region", "nek", "--amount", "0.1"],
+                     capsys)
+    assert code == 2 and "did you mean" in res["problems"][0]["text"]
+
+
+def test_figure_undo_redo(figure_glb, capsys):
+    _run(["figure", "edit", figure_glb, "--tool", "width", "--region", "waist", "--amount", "-0.05"], capsys)
+    code, res = _run(["figure", "undo", figure_glb], capsys)
+    assert code == 0 and res["outputs"][0]["steps"] == 0
+    code, res = _run(["figure", "redo", figure_glb], capsys)
+    assert code == 0 and res["outputs"][0]["steps"] == 1
+
+
+def test_figure_replay_onto_another(figure_glb, tmp_path, capsys):
+    import sys
+    sys.path.insert(0, os.path.dirname(__file__))
+    import figure_synth
+    _run(["figure", "edit", figure_glb, "--tool", "grab", "--region", "shoulder_l", "--side", "top", "--move",
+          "up=0.01", "--radius", "0.06", "--symmetry"], capsys)
+    other = str(tmp_path / "other.glb")
+    figure_synth.build(other)
+    code, res = _run(["figure", "replay", other, "--from-edits", figure_glb + ".figure.jsonl"], capsys)
+    assert code == 0 and res["outputs"][0]["replayed"] == 1
+    assert os.path.isfile(other + ".figure.jsonl")
+
+
+def test_figure_stills(figure_glb, tmp_path, capsys):
+    code, res = _run(["figure", "stills", figure_glb, "--views", "front,close", "--region", "neck", "--size", "160",
+                      "--out", tmp_path / "st"], capsys)
+    assert code == 0
+    o = res["outputs"][0]
+    assert o["kind"] == "figure_stills" and o["width"] == 320 and os.path.isfile(o["output"])
+
+
+def test_figure_export_never_touches_the_original(figure_glb, capsys):
+    before = open(figure_glb, "rb").read()
+    _run(["figure", "edit", figure_glb, "--tool", "length", "--region", "neck", "--amount", "-0.2"], capsys)
+    code, res = _run(["figure", "export", figure_glb], capsys)
+    assert code == 0
+    out = res["outputs"][0]["output"]
+    assert out.endswith("fig_Studio.glb") and res["outputs"][0]["joints_moved"] == 1
+    assert open(figure_glb, "rb").read() == before
+    code, res = _run(["figure", "export", figure_glb], capsys)       # again: replaces its own export
+    assert res["outputs"][0]["output"] == out
+
+
+def test_figure_check_eyes_clothes_proportions(tmp_path, capsys):
+    import sys
+    sys.path.insert(0, os.path.dirname(__file__))
+    import figure_synth
+    p = str(tmp_path / "extras.glb")
+    figure_synth.build(p, extras=True)
+    code, res = _run(["figure", "check", p], capsys)
+    assert code == 0 and res["ok"]
+    d = res["data"]
+    assert len(d["skin_through_cloth"]["spots"]) == 1 and d["proportions"]
+    assert any(abs(e["turned_in_deg"] - figure_synth.EYE_IN_DEG) < 0.5 for e in d["eyes"]["eyes"])
+
+
+def test_figure_eyes_colour_cover_proportion(tmp_path, capsys):
+    import sys
+    sys.path.insert(0, os.path.dirname(__file__))
+    import figure_synth
+    p = str(tmp_path / "extras.glb")
+    figure_synth.build(p, extras=True)
+    code, res = _run(["figure", "edit", p, "--tool", "eyes"], capsys)
+    assert code == 0 and all(abs(e["turned_in_deg"]) < 0.5 for e in res["data"]["did"]["after"]["eyes"])
+    code, res = _run(["figure", "edit", p, "--tool", "eye_colour", "--preset", "green", "--amount", "0.8"], capsys)
+    assert code == 0 and res["data"]["did"]["preset"] == "green"
+    code, res = _run(["figure", "edit", p, "--tool", "cover"], capsys)
+    assert code == 0 and res["data"]["did"]["spots_left"] == []
+    code, res = _run(["figure", "edit", p, "--tool", "proportion", "--measure", "heads_tall", "--to", "7.5"], capsys)
+    assert code == 0 and abs(res["data"]["did"]["after"] - 7.5) < 0.05
+    code, res = _run(["figure", "edit", p, "--tool", "eyes", "--mode", "turn", "--eye", "left", "--number", "left=4",
+                      "--dry-run"], capsys)
+    assert code == 0 and res["data"]["did"]["eyes"][0]["left_deg"] == 4.0
+    code, res = _run(["figure", "info", p], capsys)
+    assert {"eyes", "eye_colour", "cover", "proportion"} <= set(res["data"]["tools"])
+
+
+# ------------------------------------------------------------------------------------------ check (BUILD_PLAN_CHECK)
+def _synth_check(monkeypatch, tmp_path, **kw):
+    """A made-up person (tests/check_synth.py) saved as a picture, the finders replaced by its known truth."""
+    import check_synth as S
+    from studio.engine.check import common as CC
+    img, o = S.person(**kw)
+    p = tmp_path / f"person_{len(list(tmp_path.iterdir()))}.png"
+    Image.fromarray((img * 255).astype(np.uint8)).save(p)
+    table = getattr(monkeypatch, "_synth", {})
+    table[str(p)] = o
+    monkeypatch._synth = table
+    real_load = CC.load
+
+    def fake_find(im, work=1024):
+        for k, v in table.items():
+            if real_load(k).shape == im.shape and np.allclose(real_load(k), im, atol=1 / 255):
+                return v
+        raise AssertionError("unknown picture")
+    monkeypatch.setattr(CC, "find_person", fake_find)
+    return str(p)
+
+
+def test_check_picture_verdicts_and_view(monkeypatch, tmp_path, capsys):
+    good = _synth_check(monkeypatch, tmp_path)
+    code, res = _run(["check", "picture", good, "--out", tmp_path], capsys)
+    assert code == 0 and res["data"]["verdict"] == "pass"
+    assert res["outputs"][0]["output"].endswith("_check_Studio.jpg") and os.path.isfile(res["outputs"][0]["output"])
+    four = _synth_check(monkeypatch, tmp_path, extra_arms=True)
+    code, res = _run(["check", "picture", four, "--out", tmp_path, "--no-view"], capsys)
+    assert res["data"]["verdict"] == "redo" and not res["outputs"]
+    assert any("more than two arms" in r for r in res["data"]["reasons"])
+
+
+def test_check_pose_and_render_from_the_command_line(monkeypatch, tmp_path, capsys):
+    a = _synth_check(monkeypatch, tmp_path, arm_deg=30, sleeves=True)
+    b = _synth_check(monkeypatch, tmp_path, arm_deg=34, sleeves=True)
+    code, res = _run(["check", "pose", a, b, "--out", tmp_path], capsys)
+    assert res["data"]["verdict"] == "redo" and res["data"]["worst_joint"].startswith("shoulder")
+    code, res = _run(["check", "pose", a, b, "--out", tmp_path, "--set", "covered_deg=[5,10]"], capsys)
+    assert res["data"]["verdict"] != "redo"
+    still = _synth_check(monkeypatch, tmp_path, sleeves=True, scale=0.8, shift=(20, 40), bare_forearm="right")
+    code, res = _run(["check", "render", still, a, "--height-m", "1.8", "--out", tmp_path], capsys)
+    assert res["data"]["verdict"] == "redo" and res["data"]["parts"]["right forearm"]["verdict"] == "redo"
+
+
+def test_check_says_plainly_what_is_wrong_with_the_call(tmp_path, capsys):
+    p = _picture(tmp_path / "a.png")
+    code, res = _run(["check", "pose", p], capsys)
+    assert code == 2 and "BARE DRESSED" in res["problems"][0]["text"]
+    code, res = _run(["check", "picture", p, "--set", "arm_angel_min=10"], capsys)
+    assert code == 2 and "arm_angle_min" in res["problems"][0]["text"]
+    code, res = _run(["schema"], capsys)
+    assert "arm_angle_min" in res["data"]["check"]["limits"]["picture"]
+
+
+def test_check_a_picture_with_nobody_in_it_is_look_never_pass(tmp_path, capsys):
+    from studio.engine.local import people as pp
+    if not pp.available():
+        pytest.skip("the people models are not on this PC (models/people)")
+    p = _picture(tmp_path / "nobody.png")
+    code, res = _run(["check", "picture", p, "--out", tmp_path], capsys)
+    assert res["data"]["verdict"] == "look" and res["data"]["readable"] is False
+
+
+def test_skin_split_files_and_json_keys(monkeypatch, tmp_path, capsys):
+    p = _synth_check(monkeypatch, tmp_path, face_skin=(0.78, 0.6, 0.5))
+    code, res = _run(["skin", p, "--out", tmp_path], capsys)
+    assert code == 0, res["problems"]
+    names = sorted(os.path.basename(o["output"]) for o in res["outputs"])
+    for k in ("albedo", "melanin", "haemoglobin", "shading", "shine", "blown", "confidence", "view"):
+        assert any(n.endswith(f"_skin_{k}_Studio.png") for n in names), k
+    d = res["data"]
+    for k in ("directions", "confidence", "confident", "tone", "light"):
+        assert k in d
+    assert d["how"] == "estimated" and d["colour"] == "amber"
+
+
+def test_skin_measure_finds_a_body_lighter_than_its_face(monkeypatch, tmp_path, capsys):
+    even = _synth_check(monkeypatch, tmp_path, face_skin=(0.78, 0.6, 0.5))
+    code, res = _run(["skin", "measure", even, "--kind", "still", "--out", tmp_path], capsys)
+    assert res["data"]["verdict"] == "pass", res["data"]["reasons"]
+    off = _synth_check(monkeypatch, tmp_path, face_skin=(0.55, 0.38, 0.3))     # the face much darker than the body
+    code, res = _run(["skin", "measure", off, "--kind", "still", "--out", tmp_path], capsys)
+    assert res["data"]["verdict"] == "redo"
+    assert res["data"]["parts"]["chest"]["verdict"] == "redo" and "lighter" in res["data"]["parts"]["chest"]["reads"]
+
+
+def test_skin_match_brings_a_picture_to_the_reference_tone(monkeypatch, tmp_path, capsys):
+    a = _synth_check(monkeypatch, tmp_path, skin=(0.78, 0.6, 0.5), face_skin=(0.78, 0.6, 0.5))
+    b = _synth_check(monkeypatch, tmp_path, skin=(0.6, 0.42, 0.32), face_skin=(0.6, 0.42, 0.32))
+    code, res = _run(["skin", "match", a, "--to", b, "--out", tmp_path], capsys)
+    assert code == 0, res["problems"]
+    out = res["outputs"][0]["output"]
+    assert out.endswith("_skinmatch_Studio.png")
+    got = np.asarray(Image.open(out)).astype(np.float64)
+    got = got / (65535.0 if got.max() > 255 else 255.0)
+    chest = got[300, 300]                                   # a point on the torso: the reference's colour (its
+    ref = np.array([0.6, 0.42, 0.32])                       # pigments), the brightness left as it was (shading)
+    assert np.abs(chest / chest.sum() - ref / ref.sum()).max() < 0.01
+
+
+def test_flatten_takes_a_known_light_out_and_keeps_the_original(tmp_path, capsys):
+    from studio.engine.local import skinmodel as SKM
+    H = W = 240
+    yy, xx = np.mgrid[0:H, 0:W]
+    alb = np.where(((xx // 24) % 2)[..., None] == 0, [0.6, 0.3, 0.2], [0.2, 0.4, 0.6])
+    light = 0.3 + 0.7 * np.exp(-((xx - 80) ** 2 + (yy - 120) ** 2) / (2 * 70 ** 2))
+    p = tmp_path / "cloth.png"
+    Image.fromarray((SKM.to_display(alb * light[..., None]) * 255).round().astype(np.uint8)).save(p)
+    before = p.read_bytes()
+    code, res = _run(["flatten", p, "--out", tmp_path], capsys)
+    assert code == 0 and p.read_bytes() == before
+    flat = res["outputs"][0]
+    assert flat["output"].endswith("_flat_Studio.png") and flat["how"] == "estimated"
+    assert flat["lightness_spread_after_stops"] < 0.3 * flat["lightness_spread_before_stops"]
+    raw = np.asarray(Image.open(flat["output"])).astype(np.float64)[..., :3]
+    got = SKM.to_linear(raw / (65535.0 if raw.max() > 255 else 255.0))
+    ratio = got[..., 0] / alb[..., 0]
+    assert np.percentile(ratio, 95) / np.percentile(ratio, 5) < 1.25       # the light (3.3 x) is gone
+
+
+def test_figure_diet_shrinks_pictures_to_a_budget_as_a_copy(tmp_path, capsys):
+    import sys
+    sys.path.insert(0, os.path.dirname(__file__))
+    import figure_synth
+    p = tmp_path / "dressed.glb"
+    figure_synth.build(str(p), extras=True)
+    before = p.read_bytes()
+    code, res = _run(["figure", "info", p], capsys)
+    code, res = _run(["figure", "diet", p, "--budget-mb", "0.001", "--floor", "4", "--out", tmp_path], capsys)
+    assert code == 0, res["problems"]
+    d = res["data"]
+    assert d["memory_after_mb"] < d["memory_before_mb"] and d["steps"]
+    out = res["outputs"][0]
+    assert out["output"].endswith("_diet_Studio.glb") and p.read_bytes() == before
+    code, res2 = _run(["figure", "info", out["output"]], capsys)
+    assert res2["data"]["points"] == res["data"].get("points", res2["data"]["points"])      # it still opens
+    code, res = _run(["figure", "diet", p, "--budget-mb", "100000"], capsys)
+    assert not res["outputs"] and any("already under" in n for n in res["notes"])
+
+
+def test_figure_check_reports_the_garment(tmp_path, capsys):
+    import sys
+    sys.path.insert(0, os.path.dirname(__file__))
+    import figure_synth
+    p = tmp_path / "dressed.glb"
+    figure_synth.build(str(p), extras=True)
+    code, res = _run(["figure", "check", p], capsys)
+    g = res["data"]["garment"]
+    assert g["garment_parts"] == ["Costume"]
+    for k in ("open_seams", "openings", "loose"):
+        assert isinstance(g[k], list)
+
+
+def test_audit_person_one_json_and_one_sheet(monkeypatch, tmp_path, capsys):
+    bare = _synth_check(monkeypatch, tmp_path, arm_deg=30, sleeves=False)
+    dressed = _synth_check(monkeypatch, tmp_path, arm_deg=34, sleeves=True)
+    code, res = _run(["audit", "person", "--bare", bare, "--dressed", dressed, "--out", tmp_path], capsys)
+    assert code == 0, res["problems"]
+    d = res["data"]
+    assert set(d["checks"]) >= {"bare picture", "dressed picture", "pose: bare against dressed"}
+    assert d["checks"]["pose: bare against dressed"]["verdict"] == "redo" and d["verdict"] == "redo"
+    assert any("figure" in s for s in d["skipped"])
+    assert res["outputs"][0]["output"].endswith("_audit_Studio.jpg") and os.path.isfile(res["outputs"][0]["output"])
+
+
+def test_audit_person_takes_a_budget(monkeypatch, tmp_path, capsys):
+    # a tool counting in MiB gives its budget converted (512 MiB = 536.9 MB); the call is accepted as given
+    bare = _synth_check(monkeypatch, tmp_path, arm_deg=30, sleeves=False)
+    code, res = _run(["audit", "person", "--bare", bare, "--budget-mb", "536.9", "--out", tmp_path], capsys)
+    assert code == 0, res["problems"]
+    assert "bare picture" in res["data"]["checks"]
+
+
+def test_figure_mend_tools_and_mend_command(tmp_path, capsys):
+    """BUILD_PLAN_MEND: the mend tools are steps of `figure edit`; `figure mend` runs what `figure check` names and
+    keeps only what helps (the made-up figure's dress over a 9 mm bump: cover is kept)."""
+    import json as _json
+    import figure_synth as FS
+    p = str(tmp_path / "fig.glb")
+    FS.build(p, extras=True)
+    code, res = _run(["figure", "info", p], capsys)
+    assert {"even_seams", "turn", "close_seam", "decast", "fit_outline"} <= set(res["data"]["tools"])
+    code, res = _run(["figure", "edit", p, "--tool", "turn", "--region", "lower_arm_l", "--number", "forward=10",
+                      "--dry-run"], capsys)
+    assert code == 0 and res["data"]["did"]["forward_deg"] == 10
+    code, res = _run(["figure", "check", p, "--json"], capsys)
+    assert code == 0
+    ck = tmp_path / "check.json"
+    ck.write_text(_json.dumps(res), encoding="utf-8")
+    assert any(f["mend"] and f["mend"]["tool"] == "cover" for f in res["data"]["findings"])
+    code, res = _run(["figure", "mend", p, "--from", ck, "--only", "skin_through_cloth", "--size", "160",
+                      "--out", tmp_path / "st"], capsys)
+    assert code == 0 and [s["tool"] for s in res["data"]["kept"]] == ["cover"]
+    assert any(o["kind"] == "figure_before_after" for o in res["outputs"])
+    code, res = _run(["figure", "check", p, "--pose", "arms_down"], capsys)
+    assert code == 0 and res["data"]["posed"]["lines"]
+
+
+def test_skin_measure_figure_findings_name_their_mend(tmp_path, capsys):
+    import figure_synth as FS
+    p = str(tmp_path / "fig.glb")
+    FS.build(p, extras=True)
+    code, res = _run(["skin", "measure", p], capsys)
+    assert code == 0
+    found = {f["finding"]: f for f in res["data"]["findings"]}
+    assert found["tone:hands"]["mend"]["tool"] == "skin_match"

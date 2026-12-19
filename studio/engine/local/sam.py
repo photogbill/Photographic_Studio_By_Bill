@@ -85,12 +85,17 @@ def encode(srgb01: np.ndarray, size: str) -> tuple[dict, float]:
     return {k: out[k] for k in FEATS}, (time.perf_counter() - t) * 1000.0
 
 
-def decode(feats: dict, size: str, fg: list, bg: list | None = None) -> tuple[np.ndarray, float]:
+def decode(feats: dict, size: str, fg: list, bg: list | None = None, box=None) -> tuple[np.ndarray, float]:
     """The outline for the clicks (fg: on the thing, bg: not it; (x, y) fractions of the photo): the best scored of
-    the model's three candidates as 256 x 256 logits (> 0 = inside), and its score."""
+    the model's three candidates as 256 x 256 logits (> 0 = inside), and its score. ``box``: (x0, y0, x1, y1)
+    fractions, a box round the thing; SAM 2.1's decoder takes it as two corner points labelled 2 and 3."""
     pts = [(float(x) * SIZE, float(y) * SIZE) for x, y in fg] + [(float(x) * SIZE, float(y) * SIZE)
                                                                   for x, y in (bg or [])]
     lab = [1.0] * len(fg) + [0.0] * len(bg or [])
+    if box is not None:
+        x0, y0, x1, y1 = (float(v) for v in box)
+        pts += [(x0 * SIZE, y0 * SIZE), (x1 * SIZE, y1 * SIZE)]
+        lab += [2.0, 3.0]
     out = _graph(size, 1)(point_coords=np.array([pts], np.float32), point_labels=np.array([lab], np.float32),
                           mask_input=np.zeros((1, 1, 256, 256), np.float32),
                           has_mask_input=np.zeros(1, np.float32), **feats)

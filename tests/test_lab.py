@@ -2,6 +2,8 @@
 network running in Clean. The training test needs PyTorch and ONNX Runtime and is skipped without them."""
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import pytest
 
@@ -26,11 +28,11 @@ def camera_and_photos(tmp_path, monkeypatch):
         p = tmp_path / folder / name
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(name.encode() * 60)
-        made[str(p)] = (kind, kw)
+        made[os.path.normpath(str(p))] = (kind, kw)
         return str(p)
 
     def fake_open(path):
-        kind, kw = made[path]
+        kind, kw = made[os.path.normpath(path)]      # a/b and a\b are one file on Windows
         if kind == "frame":
             img = frame(**kw)
         else:                                                   # a clean, detailed photo at base ISO

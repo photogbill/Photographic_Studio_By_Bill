@@ -18,6 +18,8 @@ set "PIP_NO_CACHE_DIR=1"
 set "PIP_DISABLE_PIP_VERSION_CHECK=1"
 set "PYTHONDONTWRITEBYTECODE=1"
 set "PYTHONUTF8=1"
+rem numpy's OpenBLAS crashes on some PCs when it runs threads (studio\__init__.py); one thread for every tool
+if not defined OPENBLAS_NUM_THREADS set "OPENBLAS_NUM_THREADS=1"
 if not exist "%APP%\logs" mkdir "%APP%\logs"
 set "SETUPLOG=%APP%\logs\setup.log"
 
